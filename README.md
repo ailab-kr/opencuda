@@ -203,6 +203,7 @@ divergence against the oracle instead
 | **NPU simulator** | design target | No kernel launches, device memory the host cannot touch, a scratchpad limit, counted DMA traffic |
 | **AMD GPUs** | first implementation | Unmodified .cu tests 47 / 47 on a Radeon 780M (gfx1103, Windows, driver only): device code built with the driver's own compiler library, run through the HIP runtime. The C backend is written and type-checked, not yet built ([details](backends/amd/README.md)) |
 | Intel GPUs | device code compiles | no runtime backend yet |
+| **Rebellions NPUs** (ATOM-Max, REBEL) | first implementation from public documentation; not yet run on hardware | Operator-table path (no kernels): each plan compiled by the RBLN compiler, run by the RBLN runtime. Operator modules checked on the CPU (99 descriptors); the C backend is type-checked only ([details](backends/rebellions/README.md)) |
 
 ### Benchmarks and platforms
 

@@ -20,6 +20,12 @@
 #ifdef OCU_HAVE_BACKEND_METAL
 #include "ocu_backend_metal.h"
 #endif
+#ifdef OCU_HAVE_BACKEND_AMD
+#include "ocu_backend_amd.h"
+#endif
+#ifdef OCU_HAVE_BACKEND_REBELLIONS
+#include "ocu_backend_rebellions.h"
+#endif
 #ifdef OCU_HAVE_BACKEND_NPUSIM
 #include "ocu_backend_npusim.h"
 #endif
@@ -99,6 +105,13 @@ static void register_builtin_once(void)
 #endif
 #ifdef OCU_HAVE_BACKEND_OPENCL
     (void)register_locked(ocu_backend_opencl());
+#endif
+#ifdef OCU_HAVE_BACKEND_AMD
+    (void)register_locked(ocu_backend_amd());
+#endif
+#ifdef OCU_HAVE_BACKEND_REBELLIONS
+    /* Operator table only (no kernels): after the SIMT backends. */
+    (void)register_locked(ocu_backend_rebellions());
 #endif
 #ifdef OCU_HAVE_BACKEND_NPUSIM
     /* Last: a simulator is never the default choice. */

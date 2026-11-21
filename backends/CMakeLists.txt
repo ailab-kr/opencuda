@@ -45,6 +45,11 @@ if(OCU_BACKEND_AMD)
   add_subdirectory(amd)
 endif()
 
+if(OCU_BACKEND_REBELLIONS)
+  find_package(Threads REQUIRED)
+  add_subdirectory(rebellions)
+endif()
+
 if(OCU_BACKEND_INTEL)
   message(FATAL_ERROR "The Intel backend is not implemented yet (see backends/intel/README.md).")
 endif()
