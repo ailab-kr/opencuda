@@ -1,0 +1,4 @@
+toolkit: 8f6eaf9 SPIR-V path: -use_fast_math as nvcc does it + 11 changed files
+resumed 2026-11-28 11:03:02 UTC at row 73
+paused 2026-11-28 11:14:40 UTC at row 79 by request (Mi:dm training experiments); resume by hand
+2026-11-28 12:57:07 UTC: GPU work on this server stopped per the operator's request (11/28 incident); run scripts made non-executable; no automatic resume
