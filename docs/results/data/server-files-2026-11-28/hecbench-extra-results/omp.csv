@@ -1,0 +1,4 @@
+concat-cuda,ocu,pass,30.115971587
+heat2d-cuda,ocu,pass,7.446036090
+kda-cuda,ocu,pass,13.752012551
+logan-cuda,ocu,ran,.019334011

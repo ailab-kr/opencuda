@@ -1,0 +1,33 @@
+-- Using llvm-config: ~/tools/LLVM-23.1.6-Linux-X64/bin/llvm-config
+-- Using CLANG_ROOT_PATH: ~/tools/LLVM-23.1.6-Linux-X64
+-- Using LLVM_DIR: ~/tools/LLVM-23.1.6-Linux-X64/lib/cmake/llvm
+-- Using LLVM_VERSION: 23.1.6
+-- Using CMAKE_CXX_COMPILER_PATH: ~/tools/LLVM-23.1.6-Linux-X64/bin/clang++
+-- Using CMAKE_C_COMPILER_PATH: ~/tools/LLVM-23.1.6-Linux-X64/bin/clang
+-- CMAKE_CXX_COMPILER is set to . Overriding with ~/tools/LLVM-23.1.6-Linux-X64/bin/clang++
+-- CMAKE_C_COMPILER is set to . Overriding with ~/tools/LLVM-23.1.6-Linux-X64/bin/clang
+-- Using llvm-link: ~/tools/LLVM-23.1.6-Linux-X64/bin/llvm-link
+-- XXX LLVM-version-major: 23
+-- SPIRV target detected in LLVM; enabling integrated SPIR-V backend
+-- Using in-tree SPIR-V backend (LLVM 23), llvm-spirv not required
+-- Using clang-offload-bundler: ~/tools/LLVM-23.1.6-Linux-X64/bin/clang-offload-bundler
+-- Check for working C compiler: ~/tools/LLVM-23.1.6-Linux-X64/bin/clang - skipped
+-- Check for working CXX compiler: ~/tools/LLVM-23.1.6-Linux-X64/bin/clang++ - skipped
+-- Setting OpenCL_DIR to ~/tools/oclstub
+-- LevelZero_LIBRARY was not set. Searching for ze_loader.so in LD_LIBRARY_PATH
+-- Setting LevelZeroInclude_DIR to /usr/include/level_zero
+-- Setting LevelZeroLib_DIR to /usr/lib/x86_64-linux-gnu
+-- OpenCL_LIBRARY: ~/tools/oclstub/libOpenCL.so
+-- LevelZero_LIBRARY: /usr/lib/x86_64-linux-gnu/libze_loader.so
+To enable IPO with clang you may need to re-configure   LLVM/Clang with -DLLVM_BINUTILS_INCDIR for locating plugin-api.h from   binutils-dev package. You may use scripts/configure_llvm.sh to compile a LLVM   with binutils-dev support.
+-- LLVM built with static libraries -> adding workaround for issue #102
+-- LLVM CONFIG: RELEASE
+-- libLLVMCore PATH: ~/tools/LLVM-23.1.6-Linux-X64/lib/libLLVMCore.a
+-- libLLVMTransformUtils PATH: ~/tools/LLVM-23.1.6-Linux-X64/lib/libLLVMTransformUtils.a
+PLEASE submit a bug report to https://github.com/llvm/llvm-project/issues/ and include the crash backtrace and dumped files.
+0.	Program arguments: ~/tools/LLVM-23.1.6-Linux-X64/bin/clang -target spirv64v1.2-unknown-chipstar empty.c -emit-llvm -S -o -
+ #0 0x00005805258191ea llvm::sys::PrintStackTrace(llvm::raw_ostream&, int) (~/tools/LLVM-23.1.6-Linux-X64/bin/clang+0x92191ea)
+ #4 0x0000580529dec1ce clang::driver::tools::Clang::ConstructJob(clang::driver::Compilation&, clang::driver::JobAction const&, clang::driver::InputInfo const&, llvm::SmallVector<clang::driver::InputInfo, 4u> const&, llvm::opt::ArgList const&, char const*) const (.cold.0) Clang.cpp:0:0
+ninja: error: loading 'build.ninja': No such file or directory
+ninja: error: loading 'build.ninja': No such file or directory
+STEP chipstar ok

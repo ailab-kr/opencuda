@@ -1,0 +1,41 @@
+applied 0001-0004-spirv-version-and-extensions-llvm22.patch
+applied 0005-fix-archive-data-layout.patch
+applied 0006-macos-hip-spirv-llvm22.patch
+STEP source ok: ca7933e47 [libc++] Disable mistakenly enabled `optional<T&>` constructors for `optional<T>` (#194446)
+CMake Warning (dev) at /usr/share/cmake-4.2/Modules/GNUInstallDirs.cmake:433 (message):
+  Unable to determine default CMAKE_INSTALL_LIBDIR directory because no
+  target architecture is known.  Please enable at least one language before
+  including GNUInstallDirs.
+Call Stack (most recent call first):
+  /usr/share/cmake-4.2/Modules/GNUInstallDirs.cmake:276 (_GNUInstallDirs_LIBDIR_get_default)
+  /usr/share/cmake-4.2/Modules/GNUInstallDirs.cmake:276 (cmake_language)
+  /usr/share/cmake-4.2/Modules/GNUInstallDirs.cmake:525 (_GNUInstallDirs_cache_path)
+  ~/tools/llvm-project-22/llvm/cmake/modules/LLVMInstallSymlink.cmake:8 (include)
+  tools/llvm-ar/cmake_install.cmake:66 (include)
+  tools/cmake_install.cmake:57 (include)
+  cmake_install.cmake:127 (include)
+This warning is for project developers.  Use -Wno-dev to suppress it.
+
+-- Installing: ~/tools/llvm-chipstar-22/include/llvm/Support/Extension.def
+-- Installing: ~/tools/llvm-chipstar-22/lib/cmake/llvm/LLVMConfigExtensions.cmake
+STEP llvm ok: clang version 22.1.8 (https://github.com/llvm/llvm-project.git ca7933e47d3a3451d81e72ac174dcb5aa28b59d1)
+-- SPIRV target detected in LLVM; enabling integrated SPIR-V backend
+-- Using in-tree SPIR-V backend (LLVM 22), llvm-spirv not required
+-- LevelZero_LIBRARY was not set. Searching for ze_loader.so in LD_LIBRARY_PATH
+-- OpenCL_LIBRARY: ~/tools/oclstub/libOpenCL.so
+-- LevelZero_LIBRARY: /usr/lib/x86_64-linux-gnu/libze_loader.so
+  By not providing "FindSPIRV-Tools.cmake" in CMAKE_MODULE_PATH this project
+  "SPIRV-Tools", but CMake did not find one.
+  Could not find a package configuration file provided by "SPIRV-Tools" with
+    SPIRV-ToolsConfig.cmake
+    spirv-tools-config.cmake
+  Add the installation prefix of "SPIRV-Tools" to CMAKE_PREFIX_PATH or set
+  "SPIRV-Tools_DIR" to a directory containing one of the above files.  If
+  "SPIRV-Tools" provides a separate development package or SDK, be sure it
+-- spirv-tools not found, building...
+CMake Error at /usr/share/cmake-4.2/Modules/FindPackageHandleStandardArgs.cmake:290 (message):
+  tools/opencl-spirv-compiler/CMakeLists.txt:9 (find_package)
+-- Configuring incomplete, errors occurred!
+ninja: error: loading 'build.ninja': No such file or directory
+ninja: error: loading 'build.ninja': No such file or directory
+STEP chipstar ok

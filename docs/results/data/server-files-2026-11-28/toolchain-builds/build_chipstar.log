@@ -1,0 +1,39 @@
+STEP llvm ok: clang version 20.1.8 (https://github.com/llvm/llvm-project 87f0227cb60147a26a1eeb4fb06e3b505e9c7261)
+CMake Warning at CMakeLists.txt:127 (find_package):
+  By not providing "FindSPIRV-Tools.cmake" in CMAKE_MODULE_PATH this project
+  has asked CMake to find a package configuration file provided by
+  "SPIRV-Tools", but CMake did not find one.
+
+  Could not find a package configuration file provided by "SPIRV-Tools" with
+  any of the following names:
+
+    SPIRV-ToolsConfig.cmake
+    spirv-tools-config.cmake
+
+  Add the installation prefix of "SPIRV-Tools" to CMAKE_PREFIX_PATH or set
+  "SPIRV-Tools_DIR" to a directory containing one of the above files.  If
+  "SPIRV-Tools" provides a separate development package or SDK, be sure it
+  has been installed.
+
+
+CMake Warning at CMakeLists.txt:128 (find_package):
+  By not providing "FindSPIRV-Tools-tools.cmake" in CMAKE_MODULE_PATH this
+  project has asked CMake to find a package configuration file provided by
+  "SPIRV-Tools-tools", but CMake did not find one.
+
+  Could not find a package configuration file provided by "SPIRV-Tools-tools"
+  with any of the following names:
+
+    SPIRV-Tools-toolsConfig.cmake
+    spirv-tools-tools-config.cmake
+
+  Add the installation prefix of "SPIRV-Tools-tools" to CMAKE_PREFIX_PATH or
+  set "SPIRV-Tools-tools_DIR" to a directory containing one of the above
+  files.  If "SPIRV-Tools-tools" provides a separate development package or
+  SDK, be sure it has been installed.
+
+
+clang++: error: unable to execute command: Aborted (core dumped)
+clang++: error: linker command failed due to signal (use -v to see invocation)
+ninja: build stopped: subcommand failed.
+cp: cannot stat 'SPIRV-LLVM-Translator/build/tools/llvm-spirv/llvm-spirv': No such file or directory

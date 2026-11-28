@@ -1,0 +1,26 @@
+-- SPIRV target detected in LLVM; enabling integrated SPIR-V backend
+-- Using in-tree SPIR-V backend (LLVM 22), llvm-spirv not required
+  By not providing "FindSPIRV-Tools.cmake" in CMAKE_MODULE_PATH this project
+  "SPIRV-Tools", but CMake did not find one.
+  Could not find a package configuration file provided by "SPIRV-Tools" with
+    SPIRV-ToolsConfig.cmake
+    spirv-tools-config.cmake
+  Add the installation prefix of "SPIRV-Tools" to CMAKE_PREFIX_PATH or set
+  "SPIRV-Tools_DIR" to a directory containing one of the above files.  If
+  "SPIRV-Tools" provides a separate development package or SDK, be sure it
+-- spirv-tools not found, building...
+-- Generated HIP_OFFLOAD_COMPILE_OPTIONS: -D__HIP_PLATFORM_SPIRV__= --offload=spirv64 -fintegrated-objemitter -nohipwrapperinc --hip-path=~/tools/chipstar --target=x86_64-unknown-linux-gnu -include ~/tools/chipstar/include/hip/spirv_fixups.h
+-- HIP Runtime: spirv
+-- OCML CL Sources: ~/chipStar/build/host_math_funcs/cospiD.cl;~/chipStar/build/host_math_funcs/cospiF.cl;~/chipStar/build/host_math_funcs/erfcD.cl;~/chipStar/build/host_math_funcs/erfcF.cl;~/chipStar/build/host_math_funcs/erfcinvD.cl;~/chipStar/build/host_math_funcs/erfcinvF.cl;~/chipStar/build/host_math_funcs/erfcxD.cl;~/chipStar/build/host_math_funcs/erfcxF.cl;~/chipStar/build/host_math_funcs/erfinvD.cl;~/chipStar/build/host_math_funcs/erfinvF.cl;~/chipStar/build/host_math_funcs/expD.cl;~/chipStar/build/host_math_funcs/expF.cl;~/chipStar/build/host_math_funcs/logD.cl;~/chipStar/build/host_math_funcs/logF.cl;~/chipStar/build/host_math_funcs/ncdfD.cl;~/chipStar/build/host_math_funcs/ncdfF.cl;~/chipStar/build/host_math_funcs/ncdfinvD.cl;~/chipStar/build/host_math_funcs/ncdfinvF.cl;~/chipStar/build/host_math_funcs/rcbrtD.cl;~/chipStar/build/host_math_funcs/rcbrtF.cl;~/chipStar/build/host_math_funcs/rsqrtD.cl;~/chipStar/build/host_math_funcs/rsqrtF.cl;~/chipStar/build/host_math_funcs/signbitD.cl;~/chipStar/build/host_math_funcs/signbitF.cl;~/chipStar/build/host_math_funcs/sincospiD.cl;~/chipStar/build/host_math_funcs/sincospiF.cl;~/chipStar/build/host_math_funcs/sincospiredD.cl;~/chipStar/build/host_math_funcs/sincospiredF.cl;~/chipStar/build/host_math_funcs/sinpiD.cl;~/chipStar/build/host_math_funcs/sinpiF.cl;~/chipStar/build/host_math_funcs/tanpiredD.cl;~/chipStar/build/host_math_funcs/tanpiredF.cl;~/chipStar/build/host_math_funcs/trigpiredD.cl;~/chipStar/build/host_math_funcs/trigpiredF.cl
+FAILED: [code=1] tests/runtime/CMakeFiles/TestLargeGlobalVar.dir/TestLargeGlobalVar.hip.o 
+clang++: error: unable to execute command: posix_spawn failed: No such file or directory
+clang++: error: hipspv-link command failed with exit code 1 (use -v to see invocation)
+FAILED: [code=1] tests/runtime/CMakeFiles/TestCompileError.dir/TestCompileError.hip.o 
+clang++: error: unable to execute command: posix_spawn failed: No such file or directory
+clang++: error: hipspv-link command failed with exit code 1 (use -v to see invocation)
+FAILED: [code=1] tests/runtime/CMakeFiles/TestHIPMathFunctions.dir/TestHIPMathFunctions.hip.o 
+clang++: error: unable to execute command: posix_spawn failed: No such file or directory
+clang++: error: hipspv-link command failed with exit code 1 (use -v to see invocation)
+FAILED: [code=1] tests/runtime/CMakeFiles/TestRecordEventBlocking.dir/TestRecordEventBlocking.cpp.o 
+ninja: build stopped: subcommand failed.
+STEP chipstar done
