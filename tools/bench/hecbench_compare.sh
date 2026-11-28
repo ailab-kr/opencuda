@@ -14,6 +14,20 @@
 # the machine's state affects both. Only logs are kept (OUT/logs/<tool>/),
 # each work copy is deleted. Resumable: programs already in the CSV are
 # skipped. Summary: tools/bench/hecbench_summary.py OUT.
+#
+# Guarding the GPU (a shared machine took 5,500 GPU resets in two hours when
+# failing kernels were submitted again and again):
+#   - a program whose first `make run` times out or exits non-zero is not run
+#     a second time; its status and time come from that one run;
+#   - after every run, if the kernel recorded a new GPU fault (a new entry
+#     under /sys/class/devcoredump, readable without root), the whole batch
+#     stops ("STOP gpu fault after <bench> (<tool>)" in the CSV) and is not
+#     resumed by itself: find the cause first;
+#   - SKIP=<file> lists programs (one per line) not to run at all;
+#     tools/bench/hecbench_gpu_faults_b70.txt holds the 27 that ended in a
+#     GPU-side failure (launch failure, abort, segfault) or a 180 s timeout
+#     on an Arc Pro B70 on 2026-11-28: validate those one kernel at a time.
+#   GPU_GUARD=0 turns the fault check off (not recommended).
 set -u
 H=${HECBENCH:?set HECBENCH to a HeCBench checkout}/src
 OUT=${OUT:?set OUT to a results folder}
@@ -21,11 +35,27 @@ OCU_ENV=${OCU_ENV:-$HOME/.opencuda/env.sh}
 CHIPSTAR=${CHIPSTAR:-$HOME/tools/chipstar}
 ARCH=${ARCH:-sm_75}
 CSV=$OUT/results_full.csv
+SKIP=${SKIP:-}
+GPU_GUARD=${GPU_GUARD:-1}
+FAULT_DIR=${FAULT_DIR:-/sys/class/devcoredump}   # where the kernel lists GPU fault dumps
+TOOLS=${TOOLS:-ocu chip}
 mkdir -p $OUT/logs/ocu $OUT/logs/chip $OUT/work
 [ -f $CSV ] || echo "bench,tool,status,seconds" > $CSV
+if grep -q '^STOP gpu fault' $CSV; then
+  echo "hecbench_compare: the CSV ends a batch stopped by a GPU fault; remove that line once the cause is understood" >&2
+  exit 2
+fi
+# newest GPU fault record (seconds since the epoch, 0 if none)
+last_fault() {
+  for f in "$FAULT_DIR"/devcd*; do
+    [ -e "$f" ] && { stat -c %Y "$f" 2>/dev/null || stat -f %m "$f"; }   # GNU or BSD stat
+  done | sort -n | tail -1 | grep . || echo 0
+}
 for b in $(ls $H | grep -- '-cuda$'); do
-  for tool in ocu chip; do
+  [ -n "$SKIP" ] && grep -qx "$b" "$SKIP" && continue
+  for tool in $TOOLS; do
     grep -q "^$b,$tool," $CSV && continue
+    fault0=$(last_fault)
     avail=$(df --output=avail -k $OUT | tail -1)
     if [ "$avail" -lt 8000000 ]; then echo "STOP low disk ($avail KB)" >> $CSV; exit 1; fi
     d=$OUT/work/$tool/$b; rm -rf $d; mkdir -p $(dirname $d); cp -r $H/$b $d
@@ -40,8 +70,13 @@ for b in $(ls $H | grep -- '-cuda$'); do
         CCV="cucc"; EX=""
       fi
       if ! timeout 300 make -j8 CC="$CCV" ARCH=$ARCH EXTRA_CFLAGS="$EX" > build.log 2>&1; then echo "$b,$tool,build_fail,"; exit; fi
-      timeout 180 make run CC="$CCV" ARCH=$ARCH EXTRA_CFLAGS="$EX" > run1.log 2>&1
-      t0=$(date +%s.%N); timeout 180 make run CC="$CCV" ARCH=$ARCH EXTRA_CFLAGS="$EX" > run.log 2>&1; rc=$?; t1=$(date +%s.%N)
+      t0=$(date +%s.%N); timeout 180 make run CC="$CCV" ARCH=$ARCH EXTRA_CFLAGS="$EX" > run1.log 2>&1; rc=$?; t1=$(date +%s.%N)
+      if [ $rc = 0 ] && { [ "$GPU_GUARD" = 0 ] || [ "$(last_fault)" -le "$fault0" ]; }; then
+        # a second, timed run only after a first that finished without a GPU fault
+        t0=$(date +%s.%N); timeout 180 make run CC="$CCV" ARCH=$ARCH EXTRA_CFLAGS="$EX" > run.log 2>&1; rc=$?; t1=$(date +%s.%N)
+      else
+        cp run1.log run.log
+      fi
       s=$(echo "$t1 - $t0" | bc)
       if [ $rc = 124 ]; then st=timeout
       elif [ $rc != 0 ]; then st=crash
@@ -52,6 +87,11 @@ for b in $(ls $H | grep -- '-cuda$'); do
     tail -c 200000 $d/build.log > $OUT/logs/$tool/$b.build.log 2>/dev/null
     tail -c 200000 $d/run.log > $OUT/logs/$tool/$b.run.log 2>/dev/null
     rm -rf $d
+    if [ "$GPU_GUARD" != 0 ] && [ "$(last_fault)" -gt "$fault0" ]; then
+      echo "STOP gpu fault after $b ($tool)" >> $CSV
+      echo "hecbench_compare: GPU fault recorded during $b ($tool); batch stopped" >&2
+      exit 2
+    fi
   done
 done
 echo DONE >> $CSV
