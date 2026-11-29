@@ -1142,6 +1142,15 @@ if(OCU_BACKEND_CPU AND OCU_CPU_LOOPS_PLUGIN)
                 -DINSTALL_PREFIX=${CMAKE_CURRENT_BINARY_DIR}/cpu_forms/variants_install
                 -P ${_cf_dir}/variants.cmake)
       set_tests_properties(cpu_forms_golden cpu_forms_variants PROPERTIES TIMEOUT 1200)
+      # They build programs with the installed ocu-nvcc and compare what the
+      # whole-block pass did with a golden report. In a sanitizer build the
+      # toolkit's libraries are instrumented and these programs are not (no
+      # link), and instrumenting them would change the code the report
+      # describes; the unsanitized builds run both.
+      string(REGEX MATCH "-fsanitize=" _ocu_golden_san "${CMAKE_CXX_FLAGS}")
+      if(_ocu_golden_san)
+        set_tests_properties(cpu_forms_golden cpu_forms_variants PROPERTIES DISABLED TRUE)
+      endif()
     endif()
   endif()
 endif()
