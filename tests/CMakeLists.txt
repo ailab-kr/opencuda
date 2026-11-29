@@ -966,7 +966,7 @@ endif()
 # test_ops <backend>: conformance of one backend's operator table.
 # test_npusim <mode>: the npusim profile (spec section 7), one entry per
 # environment. op_support_table: writes the support table as markdown.
-if(OCU_BACKEND_CPU OR OCU_BACKEND_NPUSIM)
+if(OCU_BACKEND_CPU OR OCU_BACKEND_NPUSIM OR OCU_BACKEND_REBELLIONS)
   add_library(ocu_ops_test_common STATIC ops/ops_common.c)
   target_link_libraries(ocu_ops_test_common PUBLIC ocu_core m)
 
@@ -981,6 +981,16 @@ endif()
 if(OCU_BACKEND_CPU)
   add_test(NAME ops_cpu COMMAND test_ops cpu)
   set_tests_properties(ops_cpu PROPERTIES SKIP_RETURN_CODE 77)
+endif()
+if(OCU_BACKEND_REBELLIONS)
+  # The operator-table conformance on a Rebellions NPU (skipped without the
+  # RBLN SDK and a device); the f16 path is the default (README section 4).
+  add_test(NAME ops_rebellions COMMAND test_ops rebellions)
+  set_tests_properties(ops_rebellions PROPERTIES SKIP_RETURN_CODE 77)
+  # The operator modules the plans compile, checked on the CPU with PyTorch
+  # against binary64 references (skipped without torch).
+  add_test(NAME rbln_op_modules COMMAND ${Python3_EXECUTABLE} ${PROJECT_SOURCE_DIR}/tools/rbln/check_ops.py --quick)
+  set_tests_properties(rbln_op_modules PROPERTIES SKIP_RETURN_CODE 77)
 endif()
 if(OCU_BACKEND_NPUSIM)
   add_test(NAME ops_npusim COMMAND test_ops npusim)
