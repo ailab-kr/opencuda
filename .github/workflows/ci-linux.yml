@@ -37,7 +37,7 @@ jobs:
       - name: Install toolchains
         run: |
           sudo apt-get update
-          sudo apt-get install -y --no-install-recommends cmake ninja-build python3 clang clang-19  # clang-19: compiler/probe picks the newest /usr/lib/llvm-N; Clang 18's CUDA device pass fails on GCC 14's <limits> (__float128)
+          sudo apt-get install -y --no-install-recommends cmake ninja-build python3 clang clang-19 lld-19 libclang-rt-19-dev  # lld-19: AMD device links (ocu_cc_amd_*); libclang-rt-19-dev: sanitizer runtimes for programs ocu-nvcc links with clang-19; clang-19: compiler/probe picks the newest /usr/lib/llvm-N; Clang 18's CUDA device pass fails on GCC 14's <limits> (__float128)
       - name: Configure
         run: |
           cmake -S . -B build -G Ninja -DCMAKE_BUILD_TYPE=Debug \
@@ -81,7 +81,7 @@ jobs:
       - name: Install toolchains
         run: |
           sudo apt-get update
-          sudo apt-get install -y --no-install-recommends cmake ninja-build python3 clang clang-19  # clang-19: compiler/probe picks the newest /usr/lib/llvm-N; Clang 18's CUDA device pass fails on GCC 14's <limits> (__float128)
+          sudo apt-get install -y --no-install-recommends cmake ninja-build python3 clang clang-19 lld-19 libclang-rt-19-dev  # lld-19: AMD device links (ocu_cc_amd_*); libclang-rt-19-dev: sanitizer runtimes for programs ocu-nvcc links with clang-19; clang-19: compiler/probe picks the newest /usr/lib/llvm-N; Clang 18's CUDA device pass fails on GCC 14's <limits> (__float128)
       - name: Configure
         run: |
           cmake -S . -B build -G Ninja -DCMAKE_BUILD_TYPE=Debug \

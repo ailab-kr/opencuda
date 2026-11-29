@@ -297,6 +297,13 @@ static unsigned locals_ref(unsigned t, int n)
     return s;
 }
 
+/* A variable-length array is what this case tests (GNU extension in C++);
+   Clang warns about it, and CI builds treat warnings as errors. */
+#if defined(__clang__) && defined(__has_warning)
+#if __has_warning("-Wvla-cxx-extension")
+#pragma clang diagnostic ignored "-Wvla-cxx-extension"
+#endif
+#endif
 __global__ void k_lp_vla(unsigned *o, int n)
 {
     unsigned t = blockIdx.x * blockDim.x + threadIdx.x;

@@ -88,6 +88,13 @@ src.append('#include <cstdint>')
 src.append('#include <cstdio>')
 src.append('#include <cstring>')
 src.append('#include <vector>')
+# The random conditions can compare an operand with itself, such as (bid) == (bid):
+# legal and intended, but GCC and Clang warn, and CI builds treat warnings as errors.
+src.append("#if defined(__clang__)")
+src.append('#pragma clang diagnostic ignored "-Wtautological-compare"')
+src.append("#elif defined(__GNUC__)")
+src.append('#pragma GCC diagnostic ignored "-Wtautological-compare"')
+src.append("#endif")
 src.append("")
 src.append("__host__ __device__ __attribute__((noinline)) static unsigned h0(unsigned a, unsigned b) { return a * 2654435761u + (b ^ (a >> 5)); }")
 src.append("__host__ __device__ static unsigned h1(unsigned a, unsigned b) { return (a << 3) ^ (b + 17u) ^ (a >> 11); }")

@@ -440,6 +440,13 @@ if(OCU_BACKEND_CPU AND Python3_FOUND)
   add_test(NAME cub_device_random COMMAND cub_device)
   set_tests_properties(cub_device_random PROPERTIES TIMEOUT 1200
     ENVIRONMENT "OCU_CPU_ORDER=random;OCU_CPU_THREADS=3")
+  # Under ThreadSanitizer the device-wide CUB algorithms (millions of fiber
+  # switches) outgrow a CI runner: on 2026-11-28 the runner killed the job
+  # in cub_device (exit 143). The AddressSanitizer build still runs both.
+  string(REGEX MATCH "-fsanitize=[a-z,]+" _ocu_cub_san "${CMAKE_CXX_FLAGS}")
+  if(_ocu_cub_san MATCHES "thread")
+    set_tests_properties(cub_device cub_device_random PROPERTIES DISABLED TRUE)
+  endif()
   ocu_add_cpu_cu_executable(cub_block libs/cub_block.cu)
   add_test(NAME cub_block COMMAND cub_block)
   add_test(NAME cub_block_random COMMAND cub_block)
@@ -538,7 +545,11 @@ if(OCU_BACKEND_CPU AND Python3_FOUND)
 
   # GPU-target compiles need an LLVM clang with the NVPTX and AMDGPU
   # back ends (Apple's clang has neither).
-  find_program(OCU_CLANGXX NAMES clang++-18 clang++ PATHS /usr/lib/llvm-18/bin)
+  # The newest installed LLVM first, as compiler/probe/ocu_cc.py picks it:
+  # Clang 18's CUDA pass fails on GCC 14's <limits> (__float128), which broke
+  # every cu2msl / cu2ocl test on ubuntu-24.04 runners.
+  find_program(OCU_CLANGXX NAMES clang++-20 clang++-19 clang++-18 clang++
+               PATHS /usr/lib/llvm-20/bin /usr/lib/llvm-19/bin /usr/lib/llvm-18/bin)
   set(OCU_CLANG_GPU_TARGETS OFF)
   if(OCU_CLANGXX)
     execute_process(COMMAND ${OCU_CLANGXX} --print-targets
@@ -1041,6 +1052,13 @@ if(OCU_BACKEND_CPU AND OCU_CPU_LOOPS_PLUGIN)
   foreach(t rt_api rt_lang rt_warp_lang rt_mem rt_misc rt_fp16 rt_bf16 ptx_shift_run
             fma_exact_test rt_gaps_intrin rt_gaps_api rt_review rt_review2
             rt_launch_api rt_pdl cub_device cub_block ocu_cc_saxpy cublas_accuracy)
+    # cub_device takes about 3 minutes per run under AddressSanitizer and the
+    # form comparison runs it once per form: 44 minutes on 2026-11-28, past the
+    # job's limit. The unsanitized builds compare its forms.
+    string(REGEX MATCH "-fsanitize=" _ocu_forms_san "${CMAKE_CXX_FLAGS}")
+    if(t STREQUAL "cub_device" AND _ocu_forms_san)
+      continue()
+    endif()
     if(TARGET ${t})
       add_test(NAME cpu_forms_${t}
         COMMAND ${CMAKE_COMMAND} -DRUN=$<TARGET_FILE:${t}> -DNAME=${t}

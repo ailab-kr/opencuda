@@ -2002,6 +2002,13 @@ static ocu_status ocl_marker_elapsed_ms(ocu_marker *a, ocu_marker *b, float *ms)
  * extensions (or OCU_OPENCL_OPS=0) get no table, and the CUDA kernels run.
  * Measured on an Arc Pro B70 (sgemm 4096^3): 10.2 to 11.8 TFLOP/s for the
  * four transpose cases, against 3.4 for the translated CUDA kernel. */
+/* The three GEMM kernel sources below are single string literals longer than
+   the 4095 characters ISO C requires compilers to accept; GCC and Clang take
+   them, but -Wpedantic warns and CI builds treat warnings as errors. */
+#if defined(__GNUC__)
+#pragma GCC diagnostic push
+#pragma GCC diagnostic ignored "-Woverlength-strings"
+#endif
 static const char k_sgemm_src[] =
     "// v2: SLM tiles + sub-group block reads from SLM + register prefetch of the next tile. Sub-group 16.\n"
     "#ifndef BM\n"
@@ -2520,6 +2527,9 @@ static const char k_hgemm4_src[] =
     "}\n"
     "#endif\n"
 ;
+#if defined(__GNUC__)
+#pragma GCC diagnostic pop
+#endif
 
 static const char k_nf4_src[] =
     "// Fused NF4 GEMM on XMX (cl_intel_subgroup_2d_block_io): C[M,N] (f32) = A[M,K] (bf16) * W[N,K]^T + beta * C,\n"

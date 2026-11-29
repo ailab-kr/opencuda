@@ -217,9 +217,16 @@ static void test_exact()
         if (i % 4 == 0) y = x * std::ldexp(1.0, (int)(rng() % 120) - 60) * (1 + (double)(rng() % 7) / 8);
         int q1 = 0, q2 = 0;
         double r1 = ocu_dm::remquo(x, y, &q1), r2 = std::remquo(x, y, &q2);
-        CHECK(same(r1, r2) && (std::isnan(r2) || (q1 & 7) == (q2 & 7) * (q2 < 0 ? -1 : 1) * (q2 < 0 ? -1 : 1) && ((q1 < 0) == (q2 < 0) || (q1 & 7) == 0)),
+        CHECK(same(r1, r2) && (std::isnan(r2) || ((q1 & 7) == (q2 & 7) * (q2 < 0 ? -1 : 1) * (q2 < 0 ? -1 : 1) && ((q1 < 0) == (q2 < 0) || (q1 & 7) == 0))),
               "remquo(%a, %a) = %a q %d want %a q %d", x, y, r1, q1, r2, q2);
-        CHECK(same(ocu_dm::remainder(x, y), std::remainder(x, y)), "remainder(%a, %a)", x, y);
+        // IEEE 754 gives remainder the value remquo returns, and a zero result the
+        // sign of x. Checked against that, not against the C library's
+        // remainder: on ubuntu-24.04 runners (CI, 2026-11-28) std::remainder
+        // disagreed with std::remquo when y is 2^-1022 or 2^-1074 and x is a
+        // multiple of y, while ocu_dm and std::remquo agreed.
+        double rr = ocu_dm::remainder(x, y);
+        CHECK(same(rr, r2) && (rr != 0.0 || std::signbit(rr) == std::signbit(x)),
+              "remainder(%a, %a) = %a want %a", x, y, rr, r2);
         double ip1, ip2;
         double f1 = ocu_dm::modf(x, &ip1), f2 = std::modf(x, &ip2);
         CHECK(same(f1, f2) && same(ip1, ip2), "modf(%a)", x);
