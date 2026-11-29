@@ -38,6 +38,16 @@ static std::uint32_t bf(float x) { std::uint32_t b; std::memcpy(&b, &x, 4); retu
 static double dbits(std::uint64_t b) { double x; std::memcpy(&x, &b, 8); return x; }
 static float fbits(std::uint32_t b) { float x; std::memcpy(&x, &b, 4); return x; }
 static bool same(double a, double b) { return (std::isnan(a) && std::isnan(b)) || bd(a) == bd(b); }
+
+// ilogb as CUDA documents it: INT_MIN for a zero and for NaN, INT_MAX for an
+// infinity. C leaves the zero and NaN values to FP_ILOGB0 / FP_ILOGBNAN, which
+// are INT_MIN on x86-64 but -INT_MAX and INT_MAX with glibc on AArch64.
+static int cuda_ilogb(double x)
+{
+    if (x == 0 || std::isnan(x)) return INT_MIN;
+    if (std::isinf(x)) return INT_MAX;
+    return std::ilogb(x);
+}
 static bool samef(float a, float b) { return (std::isnan(a) && std::isnan(b)) || bf(a) == bf(b); }
 
 // x * 2^n rounded to nearest even, by integer arithmetic. The reference for
@@ -217,13 +227,20 @@ static void test_exact()
         if (i % 4 == 0) y = x * std::ldexp(1.0, (int)(rng() % 120) - 60) * (1 + (double)(rng() % 7) / 8);
         int q1 = 0, q2 = 0;
         double r1 = ocu_dm::remquo(x, y, &q1), r2 = std::remquo(x, y, &q2);
-        CHECK(same(r1, r2) && (std::isnan(r2) || (q1 & 7) == (q2 & 7) * (q2 < 0 ? -1 : 1) * (q2 < 0 ? -1 : 1) && ((q1 < 0) == (q2 < 0) || (q1 & 7) == 0)),
+        CHECK(same(r1, r2) && (std::isnan(r2) || ((q1 & 7) == (q2 & 7) * (q2 < 0 ? -1 : 1) * (q2 < 0 ? -1 : 1) && ((q1 < 0) == (q2 < 0) || (q1 & 7) == 0))),
               "remquo(%a, %a) = %a q %d want %a q %d", x, y, r1, q1, r2, q2);
-        CHECK(same(ocu_dm::remainder(x, y), std::remainder(x, y)), "remainder(%a, %a)", x, y);
+        // IEEE 754 gives remainder the value remquo returns, and a zero result the
+        // sign of x. Checked against that, not against the C library's
+        // remainder: on ubuntu-24.04 runners (CI, 2026-11-28) std::remainder
+        // disagreed with std::remquo when y is 2^-1022 or 2^-1074 and x is a
+        // multiple of y, while ocu_dm and std::remquo agreed.
+        double rr = ocu_dm::remainder(x, y);
+        CHECK(same(rr, r2) && (rr != 0.0 || std::signbit(rr) == std::signbit(x)),
+              "remainder(%a, %a) = %a want %a", x, y, rr, r2);
         double ip1, ip2;
         double f1 = ocu_dm::modf(x, &ip1), f2 = std::modf(x, &ip2);
         CHECK(same(f1, f2) && same(ip1, ip2), "modf(%a)", x);
-        CHECK(ocu_dm::ilogb(x) == std::ilogb(x), "ilogb(%a) = %d want %d", x, ocu_dm::ilogb(x), std::ilogb(x));
+        CHECK(ocu_dm::ilogb(x) == cuda_ilogb(x), "ilogb(%a) = %d want %d", x, ocu_dm::ilogb(x), cuda_ilogb(x));
         CHECK(same(ocu_dm::logb(x), std::logb(x)), "logb(%a)", x);
         int n = (int)(rng() % 4400) - 2200;
         CHECK(same(ocu_dm::scalbn(x, n), ref_scalbn(x, n)), "scalbn(%a, %d)", x, n);
@@ -242,7 +259,7 @@ static void test_exact()
         CHECK(samef(ocu_dm::remainderf(a, b), std::remainder(a, b)), "remainderf(%a, %a)", a, b);
         float fi1, fi2;
         CHECK(samef(ocu_dm::modff(a, &fi1), std::modf(a, &fi2)) && samef(fi1, fi2), "modff(%a)", a);
-        CHECK(ocu_dm::ilogbf(a) == std::ilogb(a), "ilogbf(%a)", a);
+        CHECK(ocu_dm::ilogbf(a) == cuda_ilogb(a), "ilogbf(%a) = %d want %d", a, ocu_dm::ilogbf(a), cuda_ilogb(a));
         CHECK(samef(ocu_dm::logbf(a), std::logb(a)), "logbf(%a)", a);
         CHECK(samef(ocu_dm::scalbnf(a, n), std::scalbn(a, n)), "scalbnf(%a, %d)", a, n);
         CHECK(samef(ocu_dm::scalblnf(a, ln), std::scalbln(a, ln)), "scalblnf(%a, %ld)", a, ln);

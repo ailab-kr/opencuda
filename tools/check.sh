@@ -83,13 +83,15 @@ fi
 
 # 3b. AArch64 (the fast fiber switch has a separate implementation there):
 #     cross-build statically and run every test under qemu-user, when the
-#     cross compiler and qemu are installed.
+#     cross compiler and qemu are installed. The backends that load their
+#     driver with dlopen (NVIDIA, OpenCL) are off: in a static link glibc
+#     warns about dlopen, and warnings fail the build.
 if command -v aarch64-linux-gnu-g++ >/dev/null 2>&1 && command -v qemu-aarch64 >/dev/null 2>&1; then
     step build_aarch64_qemu build_and_test "$root/aarch64" \
         -DCMAKE_SYSTEM_NAME=Linux -DCMAKE_SYSTEM_PROCESSOR=aarch64 \
         -DCMAKE_C_COMPILER=aarch64-linux-gnu-gcc \
         -DCMAKE_CXX_COMPILER=aarch64-linux-gnu-g++ \
-        -DOCU_BACKEND_NVIDIA=OFF \
+        -DOCU_BACKEND_NVIDIA=OFF -DOCU_BACKEND_OPENCL=OFF \
         -DCMAKE_ASM_COMPILER=aarch64-linux-gnu-gcc \
         -DCMAKE_EXE_LINKER_FLAGS=-static \
         -DCMAKE_CROSSCOMPILING_EMULATOR=qemu-aarch64

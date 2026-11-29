@@ -1,6 +1,8 @@
-# Full repository check (tools/check.sh): gcc and clang builds, address,
-# undefined-behaviour and thread sanitizers, AArch64 under qemu, harness
-# tests, the compiler probe for NVIDIA and AMD targets, the clean-room guard.
+# Full repository check (tools/check.sh --quick): gcc and clang builds,
+# AArch64 under qemu, harness tests, the compiler probe for NVIDIA and AMD
+# targets, the clean-room guard. The sanitizer builds run as their own jobs
+# in ci-linux.yml; run in this job too they took it past any sensible limit
+# (gcc alone is about 35 minutes).
 #
 # Runs on pushes to main and on pull requests (not for changes to Markdown,
 # cards or docs only), and by hand.
@@ -24,17 +26,17 @@ permissions:
 jobs:
   check:
     runs-on: ubuntu-24.04
-    timeout-minutes: 60
+    timeout-minutes: 150
     steps:
       - uses: actions/checkout@v4
       - name: Install toolchains
         run: |
           sudo apt-get update
           sudo apt-get install -y --no-install-recommends \
-            cmake ninja-build python3 clang-18 llvm-18 lld-18 clang-19 \
-            g++-aarch64-linux-gnu qemu-user
+            cmake ninja-build python3 clang-18 llvm-18 lld-18 clang-19 lld-19 libclang-rt-19-dev \
+            g++-aarch64-linux-gnu qemu-user qemu-user-binfmt  # binfmt: tests that re-run themselves (execl, cpu_fastpath) need the kernel to start AArch64 programs
       - name: tools/check.sh
-        run: sh tools/check.sh "$RUNNER_TEMP/ocu-check"
+        run: sh tools/check.sh --quick "$RUNNER_TEMP/ocu-check"
       - name: Logs
         if: failure()
         uses: actions/upload-artifact@v4
