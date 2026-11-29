@@ -663,7 +663,10 @@ __global__ void k_reduce(red_rec *out)
     cg::thread_block_tile<N> tile = cg::tiled_partition<N>(cg::this_thread_block());
     unsigned lin = threadIdx.x + blockDim.x * (threadIdx.y + blockDim.y * threadIdx.z);
     int v = (int)((lin * 2654435761u) >> 20) - 1000;
-    float f = (float)v * 0.37f + 0.001f * (float)lin;
+    // both products exact (|v| < 2^13, 0.375 = 3/8; lin * 2^-10), so the value is
+    // the same whether or not the compiler fuses it into an fma (GCC does on
+    // AArch64 by default, and the host reference below may be compiled apart)
+    float f = (float)v * 0.375f + 0.0009765625f * (float)lin;
     unsigned u = lin * 2246822519u + 12345u;
     red_rec r;
     r.sum = cg::reduce(tile, v, cg::plus<int>());
@@ -697,7 +700,7 @@ static void run_reduce(dim3 bd)
         unsigned band = 0xffffffffu, bor = 0, bxor = 0;
         for (unsigned i = base; i < base + N; ++i) {
             int v = (int)((i * 2654435761u) >> 20) - 1000;
-            float f = (float)v * 0.37f + 0.001f * (float)i;
+            float f = (float)v * 0.375f + 0.0009765625f * (float)i;
             unsigned u = i * 2246822519u + 12345u;
             sum += v; mn = v < mn ? v : mn; mx = v > mx ? v : mx;
             fsum += f; fabssum += std::fabs((double)f);
@@ -710,8 +713,9 @@ static void run_reduce(dim3 bd)
         // the float sum may differ from a sequential sum only by rounding: N values, 2^-23 relative to the sum of magnitudes
         ok = ok && std::fabs((double)r.fsum - fsum) <= fabssum * 1.2e-7 * (N > 1 ? std::log2((double)N) : 1.0) + 1e-6;
         if (!ok && bad++ < 3)
-            std::printf("  reduce<%u> thread %u: sum %d/%d min %d/%d max %d/%d fsum %g/%g band %08x/%08x bor %08x/%08x bxor %08x/%08x\n", N, t,
-                        r.sum, sum, r.mn, mn, r.mx, mx, r.fsum, fsum, r.band, band, r.bor, bor, r.bxor, bxor);
+            std::printf("  reduce<%u> thread %u: sum %d/%d min %d/%d max %d/%d fsum %a/%a fmin %a/%a fmax %a/%a band %08x/%08x bor %08x/%08x bxor %08x/%08x\n", N, t,
+                        r.sum, sum, r.mn, mn, r.mx, mx, (double)r.fsum, fsum, (double)r.fmn, (double)fmn, (double)r.fmx, (double)fmx,
+                        r.band, band, r.bor, bor, r.bxor, bxor);
     }
     CHECK(bad == 0);
     cudaFree(d);

@@ -38,6 +38,16 @@ static std::uint32_t bf(float x) { std::uint32_t b; std::memcpy(&b, &x, 4); retu
 static double dbits(std::uint64_t b) { double x; std::memcpy(&x, &b, 8); return x; }
 static float fbits(std::uint32_t b) { float x; std::memcpy(&x, &b, 4); return x; }
 static bool same(double a, double b) { return (std::isnan(a) && std::isnan(b)) || bd(a) == bd(b); }
+
+// ilogb as CUDA documents it: INT_MIN for a zero and for NaN, INT_MAX for an
+// infinity. C leaves the zero and NaN values to FP_ILOGB0 / FP_ILOGBNAN, which
+// are INT_MIN on x86-64 but -INT_MAX and INT_MAX with glibc on AArch64.
+static int cuda_ilogb(double x)
+{
+    if (x == 0 || std::isnan(x)) return INT_MIN;
+    if (std::isinf(x)) return INT_MAX;
+    return std::ilogb(x);
+}
 static bool samef(float a, float b) { return (std::isnan(a) && std::isnan(b)) || bf(a) == bf(b); }
 
 // x * 2^n rounded to nearest even, by integer arithmetic. The reference for
@@ -230,7 +240,7 @@ static void test_exact()
         double ip1, ip2;
         double f1 = ocu_dm::modf(x, &ip1), f2 = std::modf(x, &ip2);
         CHECK(same(f1, f2) && same(ip1, ip2), "modf(%a)", x);
-        CHECK(ocu_dm::ilogb(x) == std::ilogb(x), "ilogb(%a) = %d want %d", x, ocu_dm::ilogb(x), std::ilogb(x));
+        CHECK(ocu_dm::ilogb(x) == cuda_ilogb(x), "ilogb(%a) = %d want %d", x, ocu_dm::ilogb(x), cuda_ilogb(x));
         CHECK(same(ocu_dm::logb(x), std::logb(x)), "logb(%a)", x);
         int n = (int)(rng() % 4400) - 2200;
         CHECK(same(ocu_dm::scalbn(x, n), ref_scalbn(x, n)), "scalbn(%a, %d)", x, n);
@@ -249,7 +259,7 @@ static void test_exact()
         CHECK(samef(ocu_dm::remainderf(a, b), std::remainder(a, b)), "remainderf(%a, %a)", a, b);
         float fi1, fi2;
         CHECK(samef(ocu_dm::modff(a, &fi1), std::modf(a, &fi2)) && samef(fi1, fi2), "modff(%a)", a);
-        CHECK(ocu_dm::ilogbf(a) == std::ilogb(a), "ilogbf(%a)", a);
+        CHECK(ocu_dm::ilogbf(a) == cuda_ilogb(a), "ilogbf(%a) = %d want %d", a, ocu_dm::ilogbf(a), cuda_ilogb(a));
         CHECK(samef(ocu_dm::logbf(a), std::logb(a)), "logbf(%a)", a);
         CHECK(samef(ocu_dm::scalbnf(a, n), std::scalbn(a, n)), "scalbnf(%a, %d)", a, n);
         CHECK(samef(ocu_dm::scalblnf(a, ln), std::scalbln(a, ln)), "scalblnf(%a, %ld)", a, ln);

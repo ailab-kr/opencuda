@@ -34,7 +34,7 @@ jobs:
           sudo apt-get update
           sudo apt-get install -y --no-install-recommends \
             cmake ninja-build python3 clang-18 llvm-18 lld-18 clang-19 lld-19 libclang-rt-19-dev \
-            g++-aarch64-linux-gnu qemu-user
+            g++-aarch64-linux-gnu qemu-user qemu-user-binfmt  # binfmt: tests that re-run themselves (execl, cpu_fastpath) need the kernel to start AArch64 programs
       - name: tools/check.sh
         run: sh tools/check.sh --quick "$RUNNER_TEMP/ocu-check"
       - name: Logs
