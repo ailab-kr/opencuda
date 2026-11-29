@@ -263,6 +263,8 @@ def rewrite(ll: str) -> tuple[str, list[str]]:
 
 GVAR = re.compile(r'^@("[^"]+"|[\w.$]+) = ((?:[\w()]+ )*?)addrspace\(1\) (externally_initialized )?(global|constant) (.*)$', re.M)
 LABEL = re.compile(r'^[\w.$"-]+:')
+# __device__ / __constant__ variables the host reads and writes by symbol
+HOST_VISIBLE_VAR = re.compile(r'^@(?!"?llvm\.|"?__hip_cuid_)("[^"]+"|[\w.$]+) = (?:[\w()]+ )*?addrspace\(1\) externally_initialized ', re.M)
 
 
 def split_type(s: str) -> tuple[str, str]:
@@ -310,6 +312,8 @@ def globals_to_block(ll: str, meta: list[str]) -> tuple[str, list[str]]:
         try:
             size, align = lay.size_align(ty)
         except SystemExit:
+            if os.environ.get("OCU_SPV_VERBOSE") == "1":
+                sys.stderr.write(f"cu2spv: block rewrite skipped: layout of @{bare} ({ty}) unknown\n")
             return ll, meta
         am = re.search(r", align (\d+)", init)
         align = max(align, int(am.group(1)) if am else 1, 1)
@@ -345,6 +349,8 @@ def globals_to_block(ll: str, meta: list[str]) -> tuple[str, list[str]]:
         uses = len(re.findall(r"@" + re.escape(f) + r"(?![\w.$])", ll))
         defs_and_calls = 1 + sum(len(re.findall(r"call [^@]*@" + re.escape(f) + r"\(", body[g])) for g in funcs)
         if uses > defs_and_calls:
+            if os.environ.get("OCU_SPV_VERBOSE") == "1":
+                sys.stderr.write(f"cu2spv: block rewrite skipped: the address of @{f} is taken\n")
             return ll, meta
 
     def close_paren(text, lo):
@@ -723,26 +729,32 @@ def spin_loads(ll: str) -> str:
     return "".join(parts)
 
 
-LOCAL_CONST_GEP = re.compile(r"ptr addrspace\(3\) (getelementptr (?:inbounds |nuw |nusw )*\((i8|\[\d+ x i8\]), "
-                             r"ptr addrspace\(3\) (@[\w.$\"]+), i64 (-?\d+)\))")
+LOCAL_CONST_GEP = re.compile(r"ptr addrspace\((\d+)\) (getelementptr ((?:inbounds |nuw |nusw )*)\((i8|\[\d+ x i8\]), "
+                             r"ptr addrspace\(\1\) (@[\w.$\"]+), i64 (-?\d+)\))")
 
 
 def local_const_geps(ll: str) -> str:
-    """A constant getelementptr on a shared-memory variable, used directly
+    """A constant getelementptr on a program-scope variable, used directly
     as an instruction's pointer operand (atomicrmw add ptr addrspace(3)
     getelementptr inbounds nuw (i8, ptr addrspace(3) @h, i64 52), ...):
     LLVM 23's SPIR-V back end gives it as an OpInBoundsPtrAccessChain over
     the element type the use implies (i32) with the byte offset as index,
     four times too far (HeCBench segsort's bin kernel counted its histogram
     out of the array). The same getelementptr as an instruction is given
-    right, so each such operand becomes one, placed before its use. Operands
-    of phi nodes and of other constant expressions are left as they are."""
+    right, so each such operand becomes one, placed before its use.
+
+    Seen on shared memory (addrspace 3). Done for every address space: on a
+    global (1) or generic (4) pointer the same misplaced index reads or writes
+    outside the variable, which on a GPU is a page fault, and the instruction
+    form means the same thing, so the change costs nothing where the back end
+    was right. Operands of phi nodes and of other constant expressions are
+    left as they are."""
     if os.environ.get("OCU_SPV_LOCAL_GEP", "1") == "0":
         return ll
     out, n = [], 0
     for line in ll.split("\n"):
         s = line.lstrip()
-        if (line.startswith("  ") and "getelementptr" in line and "addrspace(3)" in line
+        if (line.startswith("  ") and "getelementptr" in line and "addrspace(" in line
                 and not re.match(r"%[\w.$\"-]+ = phi ", s) and not s.startswith(("@", ";", "!"))):
             def sub(m):
                 nonlocal n
@@ -761,8 +773,10 @@ def local_const_geps(ll: str) -> str:
                     return m.group(0)
                 n += 1
                 name = f"%__ocu_lgep{n}"
-                out.append(f"  {name} = getelementptr inbounds {m.group(2)}, ptr addrspace(3) {m.group(3)}, i64 {m.group(4)}")
-                return f"ptr addrspace(3) {name}"
+                asp, flags, ty, var, off = m.group(1), m.group(3), m.group(4), m.group(5), m.group(6)
+                ib = "inbounds " if "inbounds" in flags else ""
+                out.append(f"  {name} = getelementptr {ib}{ty}, ptr addrspace({asp}) {var}, i64 {off}")
+                return f"ptr addrspace({asp}) {name}"
             line = LOCAL_CONST_GEP.sub(sub, line)
         out.append(line)
     return "\n".join(out)
@@ -875,6 +889,7 @@ def main(argv):
         text, meta = rewrite(ll.read_text())
         if meta and os.environ.get("OCU_SPV_GLOBALS_BLOCK", "1") != "0":
             moved, moved_meta = globals_to_block(text, meta)
+            rewritten = False
             if moved is not text:
                 # keep the rewrite only if it is valid IR (a form it does not know,
                 # such as a constant expression it did not hoist, would not be)
@@ -883,8 +898,18 @@ def main(argv):
                 r = subprocess.run([llvm_as, str(chk), "-o", os.devnull], capture_output=True, text=True)
                 if r.returncode == 0:
                     text, meta = moved, moved_meta
+                    rewritten = True
                 elif os.environ.get("OCU_SPV_VERBOSE") == "1":
-                    sys.stderr.write("cu2spv: variables left as they are (block rewrite not valid IR):\n" + r.stderr[-1500:])
+                    sys.stderr.write("cu2spv: block rewrite not valid IR:\n" + r.stderr[-1500:])
+            if not rewritten and HOST_VISIBLE_VAR.search(text):
+                # Not silent: the host then cannot reach these variables
+                # (cudaMemcpyToSymbol, cudaGetSymbolAddress fail with
+                # cudaErrorInvalidSymbol) and kernels read their zero-initialised
+                # copies. A program that ignores that error and keeps a device
+                # pointer in such a variable reads through null on the GPU.
+                sys.stderr.write(f"cu2spv: warning: {a.src}: __device__ / __constant__ variables stay program-scope "
+                                 "variables the host cannot read or write (cudaMemcpyToSymbol and cudaGetSymbolAddress "
+                                 "will fail); OCU_SPV_VERBOSE=1 for why\n")
         if not meta:
             Path(a.o).write_bytes(b"OCUSPV1\n---\n")
             return 0
@@ -918,6 +943,9 @@ def main(argv):
                 ll3.write_text(legalize_intrinsics(local_const_geps(byval_direct(ll3.read_text()))))
                 r = subprocess.run([llvm_as, str(ll3), "-o", str(bc)], capture_output=True, text=True)
         else:
+            # no opt (or OCU_SPV_INFER=0): Clang's -O2 output can hold the same
+            # constant getelementptr operands, so the workaround runs here too
+            ll2.write_text(local_const_geps(text))
             r = subprocess.run([llvm_as, str(ll2), "-o", str(bc)], capture_output=True, text=True)
         if r.returncode:
             sys.stderr.write("cu2spv: the adjusted IR does not assemble:\n" + r.stderr[-3000:])
