@@ -503,6 +503,48 @@ class LocalConstGeps(unittest.TestCase):
         finally:
             del os.environ["OCU_SPV_LOCAL_GEP"]
 
+    def test_global_and_generic(self):
+        # the same operand form on a global (1) or generic (4) variable: a
+        # misplaced index there is an access outside the variable (a GPU page
+        # fault), so these become instructions too, keeping their address space
+        src = ("@t = internal addrspace(1) constant [16 x i32] zeroinitializer, align 4\n"
+               "define spir_kernel void @k(ptr addrspace(1) %o) {\n"
+               "entry:\n"
+               "  %a = load i32, ptr addrspace(1) getelementptr inbounds nuw (i8, ptr addrspace(1) @t, i64 52), align 4\n"
+               "  %b = atomicrmw add ptr addrspace(4) getelementptr (i8, ptr addrspace(4) @u, i64 8), i32 1 seq_cst, align 4\n"
+               "  %c = load i32, ptr addrspace(1) getelementptr inbounds (i8, ptr addrspace(3) @h, i64 4), align 4\n"
+               "  ret void\n"
+               "}\n")
+        o = cu2spv.local_const_geps(src)
+        self.assertIn("  %__ocu_lgep1 = getelementptr inbounds i8, ptr addrspace(1) @t, i64 52\n"
+                      "  %a = load i32, ptr addrspace(1) %__ocu_lgep1, align 4", o)
+        # no inbounds in the source: none added
+        self.assertIn("  %__ocu_lgep2 = getelementptr i8, ptr addrspace(4) @u, i64 8\n"
+                      "  %b = atomicrmw add ptr addrspace(4) %__ocu_lgep2, i32 1", o)
+        # result and base in different address spaces is not this form: left alone
+        self.assertIn("getelementptr inbounds (i8, ptr addrspace(3) @h, i64 4)", o)
+        self.assertEqual(o.count("__ocu_lgep"), 4)
+        # the global's own definition is not touched
+        self.assertTrue(o.startswith("@t = internal addrspace(1) constant"))
+
+
+class HostVisibleVariables(unittest.TestCase):
+    """what makes cu2spv warn when the __device__ / __constant__ block rewrite
+    does not happen: variables the host reaches by symbol"""
+
+    def test_matches_device_and_constant_variables(self):
+        self.assertTrue(cu2spv.HOST_VISIBLE_VAR.search(
+            "@d = addrspace(1) externally_initialized global i32 0, align 4\n"))
+        self.assertTrue(cu2spv.HOST_VISIBLE_VAR.search(
+            '@"c v" = protected addrspace(1) externally_initialized constant [4 x float] zeroinitializer, align 4\n'))
+
+    def test_ignores_tables_shared_and_markers(self):
+        for line in ("@t = internal addrspace(1) constant [4 x i32] [i32 1, i32 2, i32 3, i32 4], align 4\n",
+                     "@s = internal addrspace(3) global [4 x i32] undef, align 4\n",
+                     "@__hip_cuid_abc = addrspace(1) externally_initialized global i8 0\n",
+                     "@llvm.used = appending addrspace(1) global [1 x ptr] [ptr @k]\n"):
+            self.assertIsNone(cu2spv.HOST_VISIBLE_VAR.search(line), line)
+
     @unittest.skipUnless(LLVM_AS, "OCU_SPV_LLVM_AS not set")
     def test_valid_ir(self):
         with tempfile.TemporaryDirectory() as tmp:

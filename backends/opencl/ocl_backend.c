@@ -759,6 +759,24 @@ static bool table_has(ocu_device *d, const void *p, size_t n)
 
 /* ---- memory ------------------------------------------------------------------------ */
 
+/* OCU_OPENCL_ALLOC_PAD=<bytes> (default 0): device allocations get that many
+   bytes more than asked, past the end, not counted in their size. A
+   diagnostic for GPU page faults: NVIDIA's allocation granularity hides a
+   program's small reads past the end of a buffer, an exact-size allocation
+   on another GPU may not; if a fault goes away with padding, the program
+   reads out of bounds, not the translated code. */
+static size_t alloc_pad(void)
+{
+    static size_t v = (size_t)-1;
+    if (v == (size_t)-1) {
+        const char *e = getenv("OCU_OPENCL_ALLOC_PAD");
+        unsigned long long n = e != NULL ? strtoull(e, NULL, 0) : 0;
+        if (n > (1ull << 30)) n = 1ull << 30;
+        v = (size_t)((n + 255) & ~255ull);
+    }
+    return v;
+}
+
 static ocu_status alloc_svm(ocu_device *d, size_t bytes, cl_svm_mem_flags flags, void **ptr)
 {
     if (d == NULL) return OCU_ERR_INVALID_HANDLE;
@@ -771,11 +789,14 @@ static ocu_status alloc_svm(ocu_device *d, size_t bytes, cl_svm_mem_flags flags,
     /* 256-byte alignment, as CUDA allocations have. Drivers may refuse an
        alignment beyond their largest data type (0 = that one), so the
        block is made larger and the address aligned up inside it. */
-    if (bytes > SIZE_MAX - 256) return OCU_ERR_OUT_OF_MEMORY;
+    const size_t pad = alloc_pad();
+    if (bytes > SIZE_MAX - 256 - pad) return OCU_ERR_OUT_OF_MEMORY;
     bool device = flags == 0;
+    /* what the driver allocates; the table records `bytes` as the size */
+    const size_t want = bytes + pad;
     if (device) {
         ocl_cached c;
-        if (cache_take(d, bytes, &c)) {
+        if (cache_take(d, want, &c)) {
             if (!table_add_ex(d, c.ptr, bytes, c.base, c.usm, true, c.cap)) {
                 release_block(d, c.base, c.usm);
                 return OCU_ERR_OUT_OF_MEMORY;
@@ -789,10 +810,10 @@ static ocu_status alloc_svm(ocu_device *d, size_t bytes, cl_svm_mem_flags flags,
         bool usm = device && d->entry->usm_dev_alloc != NULL; /* device memory as USM device allocations */
         if (usm) {
             cl_int err = CL_SUCCESS;
-            p = base = d->entry->usm_dev_alloc(d->ctx, d->entry->device, NULL, bytes, 256, &err);
+            p = base = d->entry->usm_dev_alloc(d->ctx, d->entry->device, NULL, want, 256, &err);
             if (err != CL_SUCCESS) p = base = NULL;
         } else {
-            base = a->SVMAlloc(d->ctx, CL_MEM_READ_WRITE | flags, bytes + 256, 0);
+            base = a->SVMAlloc(d->ctx, CL_MEM_READ_WRITE | flags, want + 256, 0);
             if (base != NULL) p = base + ((256 - ((uintptr_t)base & 255)) & 255);
         }
         if (p == NULL) {
@@ -807,7 +828,7 @@ static ocu_status alloc_svm(ocu_device *d, size_t bytes, cl_svm_mem_flags flags,
             }
             return OCU_ERR_OUT_OF_MEMORY;
         }
-        if (!table_add_ex(d, p, bytes, base, usm, device, bytes)) {
+        if (!table_add_ex(d, p, bytes, base, usm, device, want)) {
             release_block(d, base, usm);
             return OCU_ERR_OUT_OF_MEMORY;
         }
@@ -1677,8 +1698,16 @@ static cl_int stage_value(ocu_queue *queue, ocu_device *d, const void *value, si
     if (async) {
         memcpy(host, value, bytes);
         err = a->EnqueueSVMMemcpy(queue->q, CL_FALSE, buf, host, bytes, 0, NULL, &ev);
-        if (err == CL_SUCCESS) err = a->SetEventCallback(ev, CL_COMPLETE, free_staging_cb, host);
-        else free(host);
+        if (err == CL_SUCCESS) {
+            if (a->SetEventCallback(ev, CL_COMPLETE, free_staging_cb, host) != CL_SUCCESS) {
+                /* the copy is queued but nothing will free its source: wait
+                   for it here rather than free buf or host under it */
+                a->Finish(queue->q);
+                free(host);
+            }
+        } else {
+            free(host);
+        }
         if (ev != NULL) a->ReleaseEvent(ev);
     } else {
         err = a->EnqueueSVMMemcpy(queue->q, CL_TRUE, buf, value, bytes, 0, NULL, NULL);
@@ -1708,7 +1737,10 @@ static void unstage_values(ocu_queue *queue, ocu_device *d, void **bufs, uint32_
             free(s);
         }
     }
-    if (launched) a->Finish(queue->q);
+    /* Also when the launch failed: the copies into these buffers (stage_value,
+       non-blocking) may still be queued, and clSVMFree does not wait for
+       commands that use the memory. */
+    a->Finish(queue->q);
     for (uint32_t i = 0; i < n; ++i) a->SVMFree(d->ctx, bufs[i]);
 }
 
