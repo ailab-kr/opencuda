@@ -210,8 +210,13 @@ static int cl_version(const char *s)
     return major * 100 + minor * 10;
 }
 
+static int fault_guard_refuses(void);
+
 static void enumerate_once(void)
 {
+    /* The fault guard comes before anything that talks to the driver: listing
+     * devices initialises it, and dev_info runs a probe kernel (warp size). */
+    if (fault_guard_refuses()) return;  /* no devices */
     const ocl_api *a = ocl_load();
     if (a == NULL) return;
     cl_platform_id plats[16];
@@ -640,10 +645,11 @@ static cl_event last_of(ocu_queue *q)
  *     error after a launch failure, enforced;
  *   - the fault is written to a marker file (OCU_OPENCL_FAULT_MARKER, else
  *     $XDG_CACHE_HOME/opencuda/gpu-fault or ~/.cache/opencuda/gpu-fault), and a
- *     later process refuses to open a device while that file exists, or while
- *     the kernel lists a GPU fault dump of an Intel device
- *     (/sys/class/devcoredump), saying so on stderr. Remove the file once the
- *     GPU is known to be healthy again.
+ *     later process lists no devices (and so never initialises the driver or
+ *     runs the warp-size probe) while that file exists, or while the kernel
+ *     lists a GPU fault dump of an Intel device (/sys/class/devcoredump),
+ *     saying so on stderr; dev_open checks again, for a fault recorded since.
+ *     Remove the file once the GPU is known to be healthy again.
  * OCU_OPENCL_FAULT_GUARD=0 turns both off. */
 static int fault_guard_on(void)
 {
