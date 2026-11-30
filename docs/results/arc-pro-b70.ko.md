@@ -112,6 +112,8 @@ OpenCuda용으로 쓴 시험을 B70에서(SPIR-V 경로): 기호 복사(`rt_symb
 
 ## 알려진 한계
 
+이 장비의 GPU 장애(Intel 드라이버 결함 두 가지), 근거, 지키는 규칙: [arc-pro-b70-incidents.ko.md](arc-pro-b70-incidents.ko.md).
+
 - 커널이 호스트가 고정 메모리에 쓰는 깃발을 기다리면 그 쓰기를 못 볼 수 있다(시험에서 한 프로세스에 한 번은 보였지만 믿을 만하지 않다). 호스트 메모리로 실행 중인 커널과 일을 주고받는 프로그램은 이 경로에서 멈출 수 있다.
 - 재배치 가능 장치 코드(`-dc`·`-rdc`: 파일 사이에 나누는 장치 함수·변수)는 이 경로에서 링크하지 않는다(HeCBench egs-cuda, fresnel-cuda. HeCBench 11개가 이렇게 빌드).
 - Thrust, cuSPARSE, cuSOLVER, cuRAND, cuFFT, CUDA 그래프, 인라인 PTX는 없다.

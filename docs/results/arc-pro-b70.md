@@ -186,6 +186,8 @@ The CPU path suite (`ctest`) passes 209/209.
 
 ## Known limits
 
+GPU incidents on this machine (two Intel driver defects), their evidence and the rules we follow: [arc-pro-b70-incidents.md](arc-pro-b70-incidents.md).
+
 - A kernel waiting on a flag the host sets in page-locked memory may not see
   the write (it did once per process in our tests, not reliably). Programs
   that hand off work between host and a running kernel through host memory
