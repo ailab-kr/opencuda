@@ -17,6 +17,18 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <sys/stat.h>
+#include <time.h>
+#if defined(_WIN32)
+#include <direct.h>
+#include <process.h>
+#define mkdir(p, m) _mkdir(p)
+#else
+#include <unistd.h>
+#endif
+#if defined(__linux__)
+#include <dirent.h>
+#endif
 
 /* ---- objects ---------------------------------------------------------------- */
 
@@ -89,6 +101,7 @@ struct ocu_device {
     ocl_cached        cache[CACHE_MAX_BLOCKS]; /* freed device blocks, oldest first (under lock) */
     size_t            ncache;
     uint64_t          cache_bytes, cache_limit; /* cache_limit 0: no cache */
+    int               faulted;  /* a device-side failure was seen: no more work goes to the GPU (atomic) */
 };
 
 struct ocu_queue {
@@ -440,11 +453,15 @@ static ocu_status map_err(cl_int e)
     }
 }
 
+static int fault_guard_refuses(void);
+static int device_faulted(const ocu_device *d);
+
 static ocu_status ocl_dev_open(uint32_t index, ocu_device **out)
 {
     if (out == NULL) return OCU_ERR_INVALID_VALUE;
     const ocl_api *a = api();
     if (index >= g_ndevs) return OCU_ERR_INVALID_DEVICE;
+    if (fault_guard_refuses()) return OCU_ERR_INVALID_DEVICE;  /* a GPU fault was recorded */
     ocu_device *d = calloc(1, sizeof(*d));
     if (d == NULL) return OCU_ERR_OUT_OF_MEMORY;
     d->entry = &g_devs[index];
@@ -609,6 +626,130 @@ static cl_event last_of(ocu_queue *q)
     return ev;
 }
 
+/* ---- GPU fault guard ---------------------------------------------------------------
+ *
+ * On an Arc Pro B70 one page fault in a translated kernel left the GPU unable
+ * to run anything (every later program, OpenCuda or not, failed to fill or
+ * copy device memory) until the driver was reset; programs that went on
+ * submitting after a failure, and batches that started the next program,
+ * made it worse. So:
+ *   - in a process, the first device-side failure (a command that ended with
+ *     an error status, a failed wait, CL_OUT_OF_RESOURCES) marks the device
+ *     faulted, and from then on launches, copies, fills and module loads
+ *     return OCU_ERR_LAUNCH_FAILED without reaching the driver: CUDA's sticky
+ *     error after a launch failure, enforced;
+ *   - the fault is written to a marker file (OCU_OPENCL_FAULT_MARKER, else
+ *     $XDG_CACHE_HOME/opencuda/gpu-fault or ~/.cache/opencuda/gpu-fault), and a
+ *     later process refuses to open a device while that file exists, or while
+ *     the kernel lists a GPU fault dump of an Intel device
+ *     (/sys/class/devcoredump), saying so on stderr. Remove the file once the
+ *     GPU is known to be healthy again.
+ * OCU_OPENCL_FAULT_GUARD=0 turns both off. */
+static int fault_guard_on(void)
+{
+    const char *e = getenv("OCU_OPENCL_FAULT_GUARD");
+    return !(e != NULL && e[0] == '0');
+}
+
+static const char *fault_marker_path(void)
+{
+    static char path[1024];
+    const char *e = getenv("OCU_OPENCL_FAULT_MARKER");
+    if (e != NULL && *e) return e;
+    const char *xdg = getenv("XDG_CACHE_HOME"), *home = getenv("HOME");
+    if (xdg != NULL && *xdg) snprintf(path, sizeof(path), "%s/opencuda/gpu-fault", xdg);
+    else if (home != NULL && *home) snprintf(path, sizeof(path), "%s/.cache/opencuda/gpu-fault", home);
+    else return NULL;
+    return path;
+}
+
+static void write_fault_marker(ocu_device *d, const char *where)
+{
+    const char *path = fault_marker_path();
+    if (path == NULL) return;
+    char dir[1024];
+    snprintf(dir, sizeof(dir), "%s", path);
+    for (char *s = dir + 1; *s; ++s) {  /* mkdir -p of the parent folder */
+        if (*s != '/') continue;
+        *s = '\0';
+        mkdir(dir, 0700);
+        *s = '/';
+    }
+    FILE *f = fopen(path, "a");
+    if (f == NULL) return;
+    time_t now = time(NULL);
+    char ts[32];
+    strftime(ts, sizeof(ts), "%Y-%m-%d %H:%M:%S UTC", gmtime(&now));
+    fprintf(f, "%s pid %ld device \"%s\": %s\n", ts, (long)getpid(), d->entry->info.name, where);
+    fclose(f);
+}
+
+/* The first device-side failure of the process: note it, stop further work. */
+static void device_fault(ocu_device *d, const char *where)
+{
+    if (d == NULL || !fault_guard_on()) return;
+    if (__atomic_exchange_n(&d->faulted, 1, __ATOMIC_SEQ_CST)) return;
+    const char *path = fault_marker_path();
+    fprintf(stderr,
+            "ocu opencl: device-side failure (%s) on \"%s\"; no more work is sent to this GPU in this process.\n"
+            "ocu opencl: recorded in %s: later programs will not use the GPU until that file is removed\n"
+            "ocu opencl: (check that the GPU works again first; OCU_OPENCL_FAULT_GUARD=0 turns this off).\n",
+            where, d->entry->info.name, path ? path : "(no marker: HOME not set)");
+    write_fault_marker(d, where);
+}
+
+static int device_faulted(const ocu_device *d)
+{
+    return d != NULL && __atomic_load_n(&d->faulted, __ATOMIC_SEQ_CST);
+}
+
+/* Is there a reason not to open a device? Prints it once. */
+static int fault_guard_refuses(void)
+{
+    if (!fault_guard_on()) return 0;
+    const char *path = fault_marker_path();
+    FILE *f = path ? fopen(path, "r") : NULL;
+    if (f != NULL) {
+        char line[512] = "";
+        while (fgets(line, sizeof(line), f) != NULL) {}  /* the latest entry */
+        fclose(f);
+        line[strcspn(line, "\n")] = '\0';
+        fprintf(stderr,
+                "ocu opencl: a GPU fault was recorded (%s: %s); not using the GPU.\n"
+                "ocu opencl: once the GPU works again (after a driver reset if needed), remove that file.\n",
+                path, line);
+        return 1;
+    }
+#if defined(__linux__)
+    /* the kernel's GPU fault dumps (kept a few minutes after a hang or fault) */
+    const char *root = getenv("OCU_OPENCL_FAULT_DUMPS");  /* tests point this elsewhere */
+    if (root == NULL || !*root) root = "/sys/class/devcoredump";
+    DIR *dir = opendir(root);
+    int found = 0;
+    if (dir != NULL) {
+        struct dirent *e;
+        while (!found && (e = readdir(dir)) != NULL) {
+            if (strncmp(e->d_name, "devcd", 5) != 0) continue;
+            char p[1024], v[16] = "";
+            snprintf(p, sizeof(p), "%s/%s/failing_device/vendor", root, e->d_name);
+            FILE *vf = fopen(p, "r");
+            if (vf == NULL) continue;
+            if (fgets(v, sizeof(v), vf) == NULL) v[0] = '\0';
+            fclose(vf);
+            if (strncmp(v, "0x8086", 6) == 0) {
+                fprintf(stderr,
+                        "ocu opencl: the kernel lists a GPU fault dump of an Intel device (%s/%s); "
+                        "not using the GPU (OCU_OPENCL_FAULT_GUARD=0 to override).\n", root, e->d_name);
+                found = 1;
+            }
+        }
+        closedir(dir);
+    }
+    if (found) return 1;
+#endif
+    return 0;
+}
+
 static cl_int event_status(cl_event ev)
 {
     cl_int s = CL_COMPLETE;
@@ -629,6 +770,7 @@ static ocu_status ocl_queue_sync_impl(ocu_queue *q)
         if (event_status(ev) < 0) st = OCU_ERR_LAUNCH_FAILED;
         a->ReleaseEvent(ev);
     }
+    if (st != OCU_OK) device_fault(q->dev, err != CL_SUCCESS ? "waiting for a queue failed" : "a queued command ended with an error");
     /* Report a failure once, then clear it (interface rule). */
     pthread_mutex_lock(&q->lock);
     if (st == OCU_OK) st = q->sticky;
@@ -646,7 +788,10 @@ static ocu_status ocl_queue_query(ocu_queue *q)
     ocu_status st = OCU_OK;
     if (ev != NULL) {
         cl_int s = event_status(ev);
-        if (s < 0) st = OCU_ERR_LAUNCH_FAILED;
+        if (s < 0) {
+            st = OCU_ERR_LAUNCH_FAILED;
+            device_fault(q->dev, "a queued command ended with an error");
+        }
         else if (s != CL_COMPLETE) st = OCU_ERR_NOT_READY;
         a->ReleaseEvent(ev);
     }
@@ -901,7 +1046,10 @@ static ocu_status finish_enqueue(ocu_queue *queue, bool sync, cl_int err, cl_eve
     if (err != CL_SUCCESS) return map_err(err);
     ocu_status st = OCU_OK;
     if (sync && ev != NULL) {
-        if (a->WaitForEvents(1, &ev) != CL_SUCCESS || event_status(ev) < 0) st = OCU_ERR_LAUNCH_FAILED;
+        if (a->WaitForEvents(1, &ev) != CL_SUCCESS || event_status(ev) < 0) {
+            st = OCU_ERR_LAUNCH_FAILED;
+            device_fault(queue->dev, "a command waited for ended with an error");
+        }
     }
     set_last(queue, ev);
     return st;
@@ -1131,6 +1279,7 @@ static cl_program big_program(ocu_module *m)
 static ocu_status ocl_module_load(ocu_device *d, const void *image, size_t bytes, ocu_module **out)
 {
     if (d == NULL) return OCU_ERR_INVALID_HANDLE;
+    if (device_faulted(d)) return OCU_ERR_LAUNCH_FAILED;  /* fault guard: loading runs initializer kernels */
     if (image == NULL || out == NULL || bytes < 8) return OCU_ERR_INVALID_VALUE;
     const char *img = image;
     const bool direct = memcmp(img, "OCUSPV1\n", 8) == 0;
@@ -1985,6 +2134,7 @@ static ocu_status ocl_marker_wait(ocu_marker *m)
     if (ev == NULL) return OCU_OK;
     cl_int err = ocl_load()->WaitForEvents(1, &ev);
     ocl_load()->ReleaseEvent(ev);
+    if (err != CL_SUCCESS) device_fault(m->dev, "an event waited for ended with an error");
     return err == CL_SUCCESS ? OCU_OK : OCU_ERR_LAUNCH_FAILED;
 }
 
@@ -1995,7 +2145,10 @@ static ocu_status ocl_marker_query(ocu_marker *m)
     if (ev == NULL) return OCU_OK;
     cl_int s = event_status(ev);
     ocl_load()->ReleaseEvent(ev);
-    if (s < 0) return OCU_ERR_LAUNCH_FAILED;
+    if (s < 0) {
+        device_fault(m->dev, "an event ended with an error");
+        return OCU_ERR_LAUNCH_FAILED;
+    }
     return s == CL_COMPLETE ? OCU_OK : OCU_ERR_NOT_READY;
 }
 
@@ -3116,6 +3269,7 @@ static ocu_status ops_plan(ocu_device *dev, const ocu_op_desc *d, ocu_op_plan **
 
 static ocu_status ops_execute(ocu_op_plan *pl, ocu_queue *q, const ocu_tensor *t, uint32_t n)
 {
+    if (pl != NULL && device_faulted(pl->dev)) return OCU_ERR_LAUNCH_FAILED;  /* fault guard */
     if (pl != NULL && pl->qm) {
         if (t == NULL || n != 4) return OCU_ERR_INVALID_VALUE;
         ocu_device *d = pl->dev;
@@ -3259,6 +3413,7 @@ static const void *ocl_get_provider(const char *library)
 
 static ocu_status ocl_kernel_launch(ocu_queue *q, ocu_kernel *k, const ocu_launch_params *p)
 {
+    if (q != NULL && device_faulted(q->dev)) return OCU_ERR_LAUNCH_FAILED;  /* fault guard */
     HP_B(HP_LAUNCH);
     ocu_status r_ = ocl_kernel_launch_impl(q, k, p);
     HP_E(HP_LAUNCH);
@@ -3267,6 +3422,7 @@ static ocu_status ocl_kernel_launch(ocu_queue *q, ocu_kernel *k, const ocu_launc
 
 static ocu_status ocl_mem_copy(ocu_device *d, ocu_queue *q, void *dst, const void *src, size_t bytes, ocu_copy_dir dir)
 {
+    if (device_faulted(d)) return OCU_ERR_LAUNCH_FAILED;  /* fault guard */
     HP_B(HP_COPY);
     ocu_status r_ = ocl_mem_copy_impl(d, q, dst, src, bytes, dir);
     HP_E(HP_COPY);
@@ -3275,6 +3431,7 @@ static ocu_status ocl_mem_copy(ocu_device *d, ocu_queue *q, void *dst, const voi
 
 static ocu_status ocl_mem_set(ocu_device *d, ocu_queue *q, void *dst, int value, size_t bytes)
 {
+    if (device_faulted(d)) return OCU_ERR_LAUNCH_FAILED;  /* fault guard */
     HP_B(HP_SET);
     ocu_status r_ = ocl_mem_set_impl(d, q, dst, value, bytes);
     HP_E(HP_SET);
