@@ -527,6 +527,14 @@ class LocalConstGeps(unittest.TestCase):
         # the global's own definition is not touched
         self.assertTrue(o.startswith("@t = internal addrspace(1) constant"))
 
+    @unittest.skipUnless(LLVM_AS, "OCU_SPV_LLVM_AS not set")
+    def test_valid_ir(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            ll, bc = Path(tmp) / "g.ll", Path(tmp) / "g.bc"
+            ll.write_text(self.o)
+            r = subprocess.run([LLVM_AS, str(ll), "-o", str(bc)], capture_output=True, text=True)
+            self.assertEqual(r.returncode, 0, r.stderr)
+
 
 class HostVisibleVariables(unittest.TestCase):
     """what makes cu2spv warn when the __device__ / __constant__ block rewrite
@@ -544,14 +552,6 @@ class HostVisibleVariables(unittest.TestCase):
                      "@__hip_cuid_abc = addrspace(1) externally_initialized global i8 0\n",
                      "@llvm.used = appending addrspace(1) global [1 x ptr] [ptr @k]\n"):
             self.assertIsNone(cu2spv.HOST_VISIBLE_VAR.search(line), line)
-
-    @unittest.skipUnless(LLVM_AS, "OCU_SPV_LLVM_AS not set")
-    def test_valid_ir(self):
-        with tempfile.TemporaryDirectory() as tmp:
-            ll, bc = Path(tmp) / "g.ll", Path(tmp) / "g.bc"
-            ll.write_text(self.o)
-            r = subprocess.run([LLVM_AS, str(ll), "-o", str(bc)], capture_output=True, text=True)
-            self.assertEqual(r.returncode, 0, r.stderr)
 
 
 if __name__ == "__main__":
