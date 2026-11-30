@@ -28,6 +28,7 @@ class CompareGuardTests(unittest.TestCase):
         self.out = self.tmp / "out"
         self.faults = self.tmp / "faults"
         self.faults.mkdir()
+        self.marker = self.tmp / "gpu-fault"   # the OpenCL backend's fault marker (absent)
 
     def tearDown(self):
         shutil.rmtree(self.tmp)
@@ -43,7 +44,8 @@ class CompareGuardTests(unittest.TestCase):
 
     def run_script(self, **env):
         e = dict(os.environ, HECBENCH=str(self.tmp / "hb"), OUT=str(self.out), OCU_ENV="/dev/null",
-                 TOOLS="ocu", FAULT_DIR=str(self.faults), **env)
+                 TOOLS="ocu", FAULT_DIR=str(self.faults), OCU_OPENCL_FAULT_MARKER=str(self.marker))
+        e.update(env)
         return subprocess.run(["bash", str(SCRIPT)], env=e, capture_output=True, text=True, timeout=120)
 
     def csv(self):
@@ -66,6 +68,22 @@ class CompareGuardTests(unittest.TestCase):
         r = self.run_script()
         self.assertEqual(r.returncode, 2)
         self.assertEqual(self.runs("d-cuda"), 0)
+
+    def test_fault_marker_present_runs_nothing(self):
+        self.program("a-cuda", "echo PASS")
+        self.marker.write_text("2026-11-30 04:44:46 UTC pid 1 device \"x\": a queued command ended with an error\n")
+        r = self.run_script()
+        self.assertEqual(r.returncode, 2)
+        self.assertIn("GPU fault is recorded", r.stderr)
+        self.assertEqual(self.runs("a-cuda"), 0)
+
+    def test_fault_marker_written_during_a_program_stops_after_it(self):
+        self.program("a-cuda", f"echo 'x: fault' >> {self.marker}; echo PASS")
+        self.program("b-cuda", "echo PASS")
+        r = self.run_script()
+        self.assertEqual(r.returncode, 2)
+        self.assertEqual(self.csv()[-1], "STOP gpu fault after a-cuda (ocu)")
+        self.assertEqual((self.runs("a-cuda"), self.runs("b-cuda")), (2, 0))
 
     def test_skip_list(self):
         self.program("a-cuda", "echo PASS")
