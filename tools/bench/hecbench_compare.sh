@@ -23,6 +23,9 @@
 #     under /sys/class/devcoredump, readable without root), the whole batch
 #     stops ("STOP gpu fault after <bench> (<tool>)" in the CSV) and is not
 #     resumed by itself: find the cause first;
+#   - it does not start, and stops after the current program, while the
+#     OpenCL backend's fault marker exists (OCU_OPENCL_FAULT_MARKER, else
+#     ~/.cache/opencuda/gpu-fault), as the backend itself refuses the GPU then;
 #   - SKIP=<file> lists programs (one per line) not to run at all;
 #     tools/bench/hecbench_gpu_faults_b70.txt holds the 27 that ended in a
 #     GPU-side failure (launch failure, abort, segfault) or a 180 s timeout
@@ -45,6 +48,16 @@ if grep -q '^STOP gpu fault' $CSV; then
   echo "hecbench_compare: the CSV ends a batch stopped by a GPU fault; remove that line once the cause is understood" >&2
   exit 2
 fi
+# the OpenCL backend's fault marker (backends/opencl: a device-side failure was seen)
+FAULT_MARKER=${OCU_OPENCL_FAULT_MARKER:-${XDG_CACHE_HOME:-$HOME/.cache}/opencuda/gpu-fault}
+marker_stop() {
+  if [ "$GPU_GUARD" != 0 ] && [ -e "$FAULT_MARKER" ]; then
+    echo "hecbench_compare: a GPU fault is recorded in $FAULT_MARKER ($(tail -1 "$FAULT_MARKER")); not starting GPU work" >&2
+    return 0
+  fi
+  return 1
+}
+marker_stop && exit 2
 # newest GPU fault record (seconds since the epoch, 0 if none)
 last_fault() {
   for f in "$FAULT_DIR"/devcd*; do
@@ -90,6 +103,10 @@ for b in $(ls $H | grep -- '-cuda$'); do
     if [ "$GPU_GUARD" != 0 ] && [ "$(last_fault)" -gt "$fault0" ]; then
       echo "STOP gpu fault after $b ($tool)" >> $CSV
       echo "hecbench_compare: GPU fault recorded during $b ($tool); batch stopped" >&2
+      exit 2
+    fi
+    if marker_stop; then
+      echo "STOP gpu fault after $b ($tool)" >> $CSV
       exit 2
     fi
   done
