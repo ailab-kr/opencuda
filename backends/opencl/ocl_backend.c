@@ -9,6 +9,7 @@
 #include "ocu_backend.h"
 #include "ocu_backend_opencl.h"
 #include "ocu_ops.h"
+#include "ocu_copy_provider.h"
 #include "ocl_api.h"
 
 #include <pthread.h>
@@ -3411,9 +3412,106 @@ static const ocu_op_table ocl_ops = {
     .stats = NULL,
 };
 
+/* ---- 2D device-to-device copies as one kernel (card runtime-memcpy2d-provider) ----
+   cudaMemcpy2D rows used to be one clEnqueueSVMMemcpy each; llama.cpp issues such
+   copies with up to ~10^5 short rows per call. One work item per element of
+   16, 4 or 1 bytes, chosen from the alignment of pointers, pitches and width. */
+static const char *k_copy2d_src =
+    "#define K(NAME, T) kernel void NAME(global uchar *dst, ulong dpitch, global const uchar *src, ulong spitch,\\\n"
+    "    ulong w, ulong n) {\\\n"
+    "    ulong i = get_global_id(0); if (i >= n) return;\\\n"
+    "    ulong r = i / w, c = i - r * w;\\\n"
+    "    ((global T *)(dst + r * dpitch))[c] = ((global const T *)(src + r * spitch))[c]; }\n"
+    "K(ocu_copy2d_16, uint4)\n"
+    "K(ocu_copy2d_4, uint)\n"
+    "K(ocu_copy2d_1, uchar)\n";
+
+typedef struct { ocu_device *dev; int state; cl_kernel k[3]; pthread_mutex_t lock; } ocl_copy2d_dev;
+static ocl_copy2d_dev copy2d_devs[16];
+static pthread_mutex_t copy2d_lock = PTHREAD_MUTEX_INITIALIZER;
+
+static ocl_copy2d_dev *copy2d_dev(ocu_device *d)
+{
+    pthread_mutex_lock(&copy2d_lock);
+    ocl_copy2d_dev *o = NULL;
+    for (int i = 0; i < 16 && o == NULL; ++i)
+        if (copy2d_devs[i].dev == d) o = &copy2d_devs[i];
+    if (o == NULL) {
+        for (int i = 0; i < 16 && o == NULL; ++i)
+            if (copy2d_devs[i].dev == NULL) o = &copy2d_devs[i];
+        if (o != NULL) {
+            const ocl_api *a = ocl_load();
+            o->dev = d;
+            o->state = -1;
+            pthread_mutex_init(&o->lock, NULL);
+            cl_int err = CL_SUCCESS;
+            const char *src = k_copy2d_src;
+            cl_program prog = a->CreateProgramWithSource(d->ctx, 1, &src, NULL, &err);
+            if (prog != NULL && a->BuildProgram(prog, 1, &d->entry->device, "-cl-std=CL3.0", NULL, NULL) == CL_SUCCESS) {
+                const char *names[3] = {"ocu_copy2d_16", "ocu_copy2d_4", "ocu_copy2d_1"};
+                o->state = 1;
+                for (int v = 0; v < 3; ++v) {
+                    o->k[v] = a->CreateKernel(prog, names[v], &err);
+                    if (o->k[v] == NULL) o->state = -1;
+                }
+            } else if (verbose()) {
+                fprintf(stderr, "ocu opencl: the 2D copy kernel does not build here; rows are copied one by one\n");
+            }
+            if (prog != NULL) a->ReleaseProgram(prog); /* the kernels keep it */
+        }
+    }
+    pthread_mutex_unlock(&copy2d_lock);
+    return o != NULL && o->state == 1 ? o : NULL;
+}
+
+static ocu_status ocl_copy_2d(ocu_device *d, ocu_queue *q, void *dst, size_t dpitch, const void *src,
+                              size_t spitch, size_t width, size_t height, ocu_copy_dir dir)
+{
+    if (d == NULL || (q != NULL && q->dev != d)) return OCU_ERR_INVALID_HANDLE;
+    if (device_faulted(d)) return OCU_ERR_LAUNCH_FAILED;  /* fault guard */
+    if (dir != OCU_COPY_DEVICE_TO_DEVICE) return OCU_ERR_NOT_SUPPORTED;
+    if (width == 0 || height == 0) return OCU_OK;
+    if (dst == NULL || src == NULL || width > dpitch || width > spitch) return OCU_ERR_INVALID_VALUE;
+    size_t dspan, sspan;
+    if (__builtin_mul_overflow(height - 1, dpitch, &dspan) || __builtin_add_overflow(dspan, width, &dspan) ||
+        __builtin_mul_overflow(height - 1, spitch, &sspan) || __builtin_add_overflow(sspan, width, &sspan))
+        return OCU_ERR_INVALID_VALUE;
+    if (!table_has(d, dst, dspan) || !table_has(d, src, sspan)) return OCU_ERR_INVALID_VALUE;
+    ocl_copy2d_dev *o = copy2d_dev(d);
+    if (o == NULL) return OCU_ERR_NOT_SUPPORTED;
+    uintptr_t al = (uintptr_t)dst | (uintptr_t)src | dpitch | spitch | width;
+    int v = (al & 15) == 0 ? 0 : (al & 3) == 0 ? 1 : 2;
+    cl_ulong elem = v == 0 ? 16 : v == 1 ? 4 : 1;
+    cl_ulong w = width / elem, n, dp = dpitch, sp = spitch;
+    if (__builtin_mul_overflow(w, (cl_ulong)height, &n)) return OCU_ERR_INVALID_VALUE;
+    const ocl_api *a = ocl_load();
+    ocu_queue *queue = q != NULL ? q : d->sync_q;
+    size_t local = 256, global = (size_t)((n + local - 1) / local * local);
+    cl_event ev = NULL;
+    pthread_mutex_lock(&o->lock);
+    cl_kernel k = o->k[v];
+    cl_int err = a->SetKernelArgSVMPointer(k, 0, dst);
+    err |= a->SetKernelArg(k, 1, sizeof dp, &dp);
+    err |= a->SetKernelArgSVMPointer(k, 2, src);
+    err |= a->SetKernelArg(k, 3, sizeof sp, &sp);
+    err |= a->SetKernelArg(k, 4, sizeof w, &w);
+    err |= a->SetKernelArg(k, 5, sizeof n, &n);
+    if (err == CL_SUCCESS) err = a->EnqueueNDRangeKernel(queue->q, k, 1, NULL, &global, &local, 0, NULL, &ev);
+    pthread_mutex_unlock(&o->lock);
+    if (err == CL_SUCCESS && trace_on()) trace_add_name("[memcpy2D D2D]", ev);
+    return finish_enqueue(queue, q == NULL, err, ev);
+}
+
+static const ocu_copy_provider ocl_copy = {
+    .version = OCU_COPY_PROVIDER_VERSION,
+    .struct_size = sizeof(ocu_copy_provider),
+    .copy_2d = ocl_copy_2d,
+};
+
 static const void *ocl_get_provider(const char *library)
 {
     if (library != NULL && strcmp(library, OCU_OPS_PROVIDER) == 0) return &ocl_ops;
+    if (library != NULL && strcmp(library, OCU_COPY_PROVIDER) == 0) return &ocl_copy;
     return NULL;
 }
 
