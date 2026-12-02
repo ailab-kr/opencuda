@@ -225,7 +225,12 @@ def rewrite(ll: str) -> tuple[str, list[str]]:
         entry += [f"  {v} = getelementptr {ib or ''}{ty}, ptr addrspace(3) %ocu_dyn, {idx}" for v, ib, ty, idx in geps.values()]
         entry += [f"  {v} = getelementptr {ib}{ty}, ptr addrspace({asp}) {base}, {idx}" for v, ib, ty, asp, base, idx in geps2.values()]
         if entry:
-            lines[a + 1] = "\n".join(entry) + "\n" + lines[a + 1]
+            # Newer LLVM names the first block ("entry:"); instructions go after that label.
+            at = a + 1
+            if re.match(r"^[\w.$-]+:", lines[at]):
+                lines[at] = lines[at] + "\n" + "\n".join(entry)
+            else:
+                lines[at] = "\n".join(entry) + "\n" + lines[at]
 
     for f, (a, b) in funcs.items():
         head = lines[a]
