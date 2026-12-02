@@ -3372,7 +3372,11 @@ static ocu_status ops_execute(ocu_op_plan *pl, ocu_queue *q, const ocu_tensor *t
         }
         pthread_mutex_unlock(&d->lock);
     }
-    if (err == CL_SUCCESS) err = a->EnqueueNDRangeKernel(queue->q, kern, 3, NULL, gws, lws, 0, NULL, split ? NULL : &ev);
+    /* With the trace on, a split run's main kernel gets its own event too: the reduction alone
+       used to carry the plan's name, and the main kernel's time showed up as a gap. */
+    cl_event ev_main = NULL;
+    if (err == CL_SUCCESS)
+        err = a->EnqueueNDRangeKernel(queue->q, kern, 3, NULL, gws, lws, 0, NULL, split ? (trace_on() ? &ev_main : NULL) : &ev);
     if (err == CL_SUCCESS && split) {
         cl_uint r = 0;
         err = a->SetKernelArg(pl->reduce, r++, sizeof(int), &pl->M);
@@ -3389,8 +3393,14 @@ static ocu_status ops_execute(ocu_op_plan *pl, ocu_queue *q, const ocu_tensor *t
     pthread_mutex_unlock(&ops_lock);
     if (err == CL_SUCCESS && trace_on()) {
         if (kern == pl->k4 && pl->name[0] != '2') { memmove(pl->name + 3, pl->name, sizeof pl->name - 3); memcpy(pl->name, "2d ", 3); pl->name[sizeof pl->name - 1] = 0; }
-        trace_add_name(pl->name, ev);
+        if (ev_main != NULL) {
+            trace_add_name(pl->name, ev_main);   /* retains it */
+            trace_add_name("[gemm split-K reduce]", ev);
+        } else {
+            trace_add_name(pl->name, ev);
+        }
     }
+    if (ev_main != NULL) a->ReleaseEvent(ev_main);
     return finish_enqueue(queue, q == NULL, err, ev);
 }
 
