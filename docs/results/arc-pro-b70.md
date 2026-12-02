@@ -169,6 +169,28 @@ were traced to IGC 2.41's automatic large-register-file mode (the cases
 checked with IGC 2.42 compile correctly; forcing 256 registers per thread
 still fails some, nondeterministically).
 
+### Against the SYCL back end, 2026-12-03
+
+llama.cpp 559afe3 with one llama.cpp change, a matrix-vector launch shape for
+code compiled by OpenCuda (two warps and two rows per block instead of four
+warps; `experiments/2026-12-03/llama-mmvq-intel-ocu.patch`), FA on,
+`OCU_COMPUTE_CAPABILITY=7.0`; SYCL with FA off (its faster setting here);
+`llama-bench -p 512 -n 128 -r 5`, two alternating rounds:
+
+| model | OpenCuda pp512 | SYCL pp512 | OpenCuda tg128 | SYCL tg128 |
+|---|---|---|---|---|
+| Qwen3.6-35B-A3B UD-IQ3_S | 1,848 / 1,850 | 2,402 / 2,386 | 99.4 / 99.5 | 97.8 / 96.8 |
+| Inkling-2-Mini Q4_K_M | 551 / 552 | 414 / 415 | 49.9 / 49.9 | 46.6 / 47.2 |
+| Qwen3.6-35B-A3B UD-Q4_K_XL | 1,318 / 1,324 | 3,194 / 3,184 | 98.3 / 98.3 | 105.9 / 106.1 |
+| Qwen3-0.6B Q8_0 | 14,245 / 14,253 | 17,907 / 18,932 | 286.8 / 284.4 | 398.7 / 399.3 |
+
+The launch shape alone takes Qwen3.6 IQ3_S generation from 80.4 to 99.6 t/s
+and Inkling from 44.9 to 50.0; MUL_MAT 2815/2815 and MUL_MAT_ID 1097/1097 pass
+with it. What is left: the q4_K MoE product for long prompts (MMQ), and the
+host's cost per kernel launch (3.6 us, about 560 launches per token), which
+bounds the small model. Details, the other things tried and the scripts:
+[experiments/2026-12-03](experiments/2026-12-03/README.md).
+
 ## Runtime and library tests on the GPU
 
 Written for OpenCuda, run on the B70 (SPIR-V path): symbol copies
