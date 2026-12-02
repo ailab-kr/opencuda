@@ -9,7 +9,7 @@ spec_sources:
 backend_map:
   cpu: runtime/ over backends/cpu/ (row loop, no provider)
   opencl: runtime/ over backends/opencl/ (provider, one kernel)
-state: spec
+state: gpu-pass (Intel Arc Pro B70, compute-runtime 26.35)
 owner_spec: AI Lab 2026-12-03
 owner_tests: AI Lab 2026-12-03
 owner_impl: AI Lab 2026-12-03
@@ -42,3 +42,10 @@ cost: { hours: 1.5, ai_usage: 1 }
 4. 오류: `width > spitch`, `width > dpitch`는 `cudaErrorInvalidValue`, 범위 밖 대상·원본도 `cudaErrorInvalidValue`이고 대상 메모리는 그대로.
 5. H2D·D2H 2D 복사는 전과 같이 동작(회귀 없음).
 6. (B70, 성능) 줄 100,000개 × 16바이트 장치 간 복사가 줄 단위 방식보다 100배 이상 빠르고, llama.cpp Inkling-2-Mini 생성에서 `[memcpy D2D]` 명령 수가 토큰당 수백 개 이하로 준다.
+
+## 결과 (2026-12-03)
+
+- `tests/runtime/rt_memcpy2d.cu`: CPU 경로 42/42(줄 단위 경로), B70 SPIR-V 경로 42/42(제공자 경로). CPU 경로 실행 API 시험 93/93.
+- 속도(같은 시험의 10회 복사, 줄 100,000개 × 16바이트): B70 0.63 ms, CPU 경로(줄 단위) 591 ms.
+- llama.cpp 559afe3(CUDA 백엔드, `OCU_COMPUTE_CAPABILITY=7.0`, `-fa 0`), B70, llama-bench pp512 / tg128(토큰/초), 고치기 전 → 후: Inkling-2-Mini Q4_K_M 506 / 1.3 → 486 / 46.1(같은 장비 llama.cpp SYCL 414 / 47.1), Qwen3.6-35B-A3B UD-IQ3_S 1882 / 80.5 → 1894 / 80.6, Qwen3-0.6B Q8_0 14766 / 264 → 14959 / 288.
+- test-backend-ops(CUDA0, cc 7.0): CPY 286, DUP 10, CONT 91, SET_ROWS 211, GET_ROWS 239, CONCAT 252 모두 통과. 고친 직후 첫 실행에서 CONT·SET_ROWS·GET_ROWS·CONCAT이 한 번씩 호스트 세그멘테이션 오류로 끝났고, 다시 돌린 11번은 모두 통과했다(GPU 오류 덤프 없음). 원인 미확인, 관찰 중.

@@ -21,6 +21,7 @@
 #include "ocu_rt.h"
 #include "ocu_core.h"
 #include "cudart_internal.h"
+#include "ocu_copy_provider.h"
 
 #include <pthread.h>
 #include <stdatomic.h>
@@ -1658,6 +1659,37 @@ static cudaError_t copy2d(void *dst, size_t dpitch, const void *src, size_t spit
 {
     if (width > dpitch || width > spitch) return set_error(cudaErrorInvalidValue);
     if (width == 0 || height == 0) return cudaSuccess;
+    /* No gaps between rows: one plain copy. */
+    size_t total;
+    if (width == spitch && width == dpitch && !__builtin_mul_overflow(width, height, &total))
+        return copy(dst, src, total, kind, stream, wait);
+    /* Device to device: one command from the backend's copy provider, if it has one
+       (card runtime-memcpy2d-provider); otherwise one copy per row below. */
+    if (kind == cudaMemcpyDeviceToDevice || kind == cudaMemcpyDefault) {
+        rt_device *d;
+        cudaError_t e = current(&d);
+        if (e != cudaSuccess) return set_error(e);
+        enum cudaMemcpyKind k = kind == cudaMemcpyDefault ? infer_kind(d, dst, src, width) : kind;
+        /* Whole ranges first, so a rejected copy writes nothing (also on the row path). */
+        size_t dspan, sspan;
+        mem_range r;
+        if (k == cudaMemcpyDeviceToDevice &&
+            (__builtin_mul_overflow(height - 1, dpitch, &dspan) || __builtin_add_overflow(dspan, width, &dspan) ||
+             __builtin_mul_overflow(height - 1, spitch, &sspan) || __builtin_add_overflow(sspan, width, &sspan) ||
+             !range_find(d, dst, dspan, &r) || !range_find(d, src, sspan, &r)))
+            return set_error(cudaErrorInvalidValue);
+        const ocu_copy_provider *cp = ocu_copy_provider_of(g_backend);
+        if (k == cudaMemcpyDeviceToDevice && cp != NULL) {
+            submission sub;
+            e = submit_begin(d, stream, &sub);
+            if (e != cudaSuccess) return e;
+            ocu_status st = cp->copy_2d(d->dev, sub.q, dst, dpitch, src, spitch, width, height,
+                                        OCU_COPY_DEVICE_TO_DEVICE);
+            submit_end(&sub);
+            if (st == OCU_OK) return wait ? dev_result(d, g_backend->queue_sync(sub.q)) : cudaSuccess;
+            if (st != OCU_ERR_NOT_SUPPORTED) return from(st);
+        }
+    }
     for (size_t row = 0; row < height; ++row) {
         cudaError_t e = copy((char *)dst + row * dpitch, (const char *)src + row * spitch,
                              width, kind, stream, false);
