@@ -64,7 +64,7 @@ CPU 백엔드에서 통과한 시험(`tests/backend/test_cpu_backend.c`, `test_c
 
 - **컴파일:** Clang 실행 파일 없이 드라이버의 `amd_comgr`를 Python에서 불러 쓴다(`tools/amdgpu/comgr.py`, `ocu_amd_cc.py`).
   - CUDA 소스를 HIP 모드로, `-nogpuinc -nogpulib`로 컴파일한다. AMD HIP 헤더와 AMD 장치 라이브러리는 쓰지 않는다.
-  - OpenCuda 헤더(`cuda_runtime.h` → `ocu_cuda_lang_amdgcn.h`)를 강제로 포함한다.
+  - OpenGPU 헤더(`cuda_runtime.h` → `ocu_cuda_lang_amdgcn.h`)를 강제로 포함한다.
   - 결과물은 코드 객체(ELF)다. 파일 하나에 0.1~0.15초 걸린다.
 - **comgr 3.x 동작 번호:** 2.x 헤더의 번호와 다르다. 실행해서 확인한 값은 다음과 같다.
   - 0x0 전처리, 0x2 소스 → 비트코드, 0x4 비트코드 → 재배치 객체
@@ -107,7 +107,7 @@ CPU 백엔드에서 통과한 시험(`tests/backend/test_cpu_backend.c`, `test_c
 
 ### 7.4 같은 장비의 OpenCL 드라이버 (참고)
 
-같은 GPU는 AMD OpenCL 드라이버로도 보인다. 플랫폼은 "AMD Accelerated Parallel Processing"이고, 장치는 OpenCL 2.0, 이름 `gfx1103`이다. 다만 OpenCuda OpenCL 백엔드의 조건은 만족하지 못한다.
+같은 GPU는 AMD OpenCL 드라이버로도 보인다. 플랫폼은 "AMD Accelerated Parallel Processing"이고, 장치는 OpenCL 2.0, 이름 `gfx1103`이다. 다만 OpenGPU OpenCL 백엔드의 조건은 만족하지 못한다.
 
 - **SPIR-V:** 받지 않는다. `cl_khr_il_program`이 없고 IL 버전도 비어 있다.
 - **C++ for OpenCL:** 받지 않는다. `-cl-std=CLC++` / `CLC++2021`로는 빈 커널도 컴파일에 실패한다.

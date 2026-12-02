@@ -1,5 +1,5 @@
 /*
- * ocu_cublas_ext.h -- OpenCuda extensions to the cuBLAS API (not part of CUDA).
+ * ocu_cublas_ext.h -- OpenGPU extensions to the cuBLAS API (not part of CUDA).
  *
  * Programs test OCU_CUBLAS_HAVE_NF4_GEMM and keep their portable path otherwise
  * (for example bitsandbytes' dequantisation followed by cublasGemmEx).

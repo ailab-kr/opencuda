@@ -2,7 +2,7 @@
 
 **English** · [한국어](arc-pro-b70.ko.md) · day log: [2026-11-28](arc-pro-b70-log-2026-11-28.md)
 
-What unmodified CUDA programs do on an Intel Arc Pro B70 with OpenCuda's
+What unmodified CUDA programs do on an Intel Arc Pro B70 with OpenGPU's
 SPIR-V path (`ocu-nvcc --ocu-target=spirv`), measured 2026-11-27/28. Every
 number here was measured on the machine below; where a result is partial
 or a run is still going, it says so.
@@ -14,12 +14,12 @@ or a run is still going, it says so.
 | GPU | Intel Arc Pro B70, 32 GB (OpenCL reports 256 compute units, 30.3 GiB) |
 | Driver | Intel compute-runtime (NEO) 26.35.39758.21, IGC 2.41.16 (IGC 2.42 where noted) |
 | Host | Intel Xeon Silver 4510, 61 GB, Ubuntu 26.04.1, Linux 7.0.0-30 |
-| OpenCuda | `main` (the HeCBench run: commit 4f9930a); Clang/LLVM 23.1.6 for the device code |
+| OpenGPU | `main` (the HeCBench run: commit 4f9930a); Clang/LLVM 23.1.6 for the device code |
 | Compared with | chipStar 1.3.0 (`cucc`), the other open CUDA-on-Intel toolchain |
 
 The GPU is shared with other work, so each measurement ran with nothing else on it.
 
-## HeCBench: every CUDA program, OpenCuda against chipStar
+## HeCBench: every CUDA program, OpenGPU against chipStar
 
 [HeCBench](https://github.com/zjin-lcf/HeCBench) (commit 4426c9f) has 570
 `*-cuda` programs. Each one is built and run **unmodified** by both
@@ -35,12 +35,12 @@ by `tools/bench/hecbench_summary.py`):
   repository (HeCBench keeps large inputs elsewhere). This says nothing about
   either toolchain and is counted apart.
 
-The run used the OpenCuda toolkit as it was at its start (commit 4f9930a)
+The run used the OpenGPU toolkit as it was at its start (commit 4f9930a)
 for every program, so that all of them are measured with one toolkit.
 
 **All 570 programs (run finished 2026-11-28 04:29 UTC):**
 
-| status | OpenCuda | chipStar 1.3.0 |
+| status | OpenGPU | chipStar 1.3.0 |
 |---|---|---|
 | pass | **205** | 161 |
 | ran | 118 | 111 |
@@ -50,24 +50,24 @@ for every program, so that all of them are measured with one toolkit.
 | build_fail | **153** | 228 |
 | no_data | 35 | 28 |
 
-- Programs that run to the end (pass or ran): **OpenCuda 323, chipStar 272**.
-  Both: 251; only OpenCuda: 72; only chipStar: 21.
+- Programs that run to the end (pass or ran): **OpenGPU 323, chipStar 272**.
+  Both: 251; only OpenGPU: 72; only chipStar: 21.
 - Speed where both run to the end (246 programs above 0.05 s): the geometric
-  mean of chipStar time / OpenCuda time is 0.98 (above 1: OpenCuda faster).
-  OpenCuda is more than 10% faster on 71, more than 10% slower on 89, within
+  mean of chipStar time / OpenGPU time is 0.98 (above 1: OpenGPU faster).
+  OpenGPU is more than 10% faster on 71, more than 10% slower on 89, within
   10% on 86. This is the toolkit at the start of the run; see the next two
   sections for what changed since.
 ### Output cross-check
 
-Status words are what each program prints about itself; 118 OpenCuda
+Status words are what each program prints about itself; 118 OpenGPU
 programs print neither PASS nor FAIL. `tools/bench/hecbench_xcheck.py`
 compares the numbers two runs printed, timings left out. Over the 252
-programs both toolchains ran to the end, OpenCuda's output and chipStar's
+programs both toolchains ran to the end, OpenGPU's output and chipStar's
 agree on 221 and 10 print no numbers to compare; of the 21 others most
 differ in timings the filter did not catch, random results or rounding.
-Two are OpenCuda errors:
+Two are OpenGPU errors:
 
-- segsort-cuda: OpenCuda's run printed `[NOT PASSED] checking keys: #err =
+- segsort-cuda: OpenGPU's run printed `[NOT PASSED] checking keys: #err =
   11360688 (33.86% #nnz)`; the status rule read the `PASSED` in it as a pass.
   It is counted as `fail` above (it was `pass` before this check), and the
   rule now takes `NOT PASS` for a failure.
@@ -122,14 +122,14 @@ llama.cpp pp512 11,339 / 11,474 -> 14,726 / 14,247 t/s, tg128 245 / 241 ->
 8.20 s, gelu-cuda 7.71 -> 6.52 s; test-backend-ops all pass.
 Measured and not taken: IGC's built-in math functions exceed the CUDA Math
 API error bounds (expf 2.54 ulp, sin 3.38 ulp, tanhf 4.84 ulp against 2, 2,
-2) and are mostly slower than OpenCuda's own.
+2) and are mostly slower than OpenGPU's own.
 ### Programs fixed by later commits
 
 The run measures every program with the toolkit as it was at its start.
 Later commits on this branch, checked on the same GPU with the same
 `make run` (one timed run), change these results:
 
-| program | in the run (OpenCuda / chipStar) | toolkit now | what was missing |
+| program | in the run (OpenGPU / chipStar) | toolkit now | what was missing |
 |---|---|---|---|
 | axpby-cuda | fail / pass | **pass** (39.6 s; chipStar 33.8 s) | kernel arguments over the driver's 2 KB limit |
 | cmembench-cuda | fail / pass | **pass** | `cudaMemcpyToSymbol` on the SPIR-V path |
@@ -141,9 +141,9 @@ Later commits on this branch, checked on the same GPU with the same
 | relu-cuda, mlp-cuda, streamOrderedAllocation-cuda, streamUM-cuda, moe-cuda | not run yet (build checks failed with the old toolkit) | **pass** | `__half2` compares, cuBLASLt, memory pools, `cublasDgemv`, `cub::KeyValuePair` |
 | qkv-cuda, rayleighBenardConvection-cuda | not run yet | runs | cuBLASLt epilogues, `cublasScopy` |
 
-Correction to the run: 16 HeCBench Makefiles do not pass `EXTRA_CFLAGS` on to the compiler, so their OpenCuda builds were CPU-target builds without GPU kernels (colorwheel-cuda failed that way; built for SPIR-V it passes). The run now also sets `OCU_TARGET=spirv` (ocu-nvcc's default-target variable; chipStar needs no flag) and measures the OpenCuda side of those 16 programs again with the same toolkit.
+Correction to the run: 16 HeCBench Makefiles do not pass `EXTRA_CFLAGS` on to the compiler, so their OpenGPU builds were CPU-target builds without GPU kernels (colorwheel-cuda failed that way; built for SPIR-V it passes). The run now also sets `OCU_TARGET=spirv` (ocu-nvcc's default-target variable; chipStar needs no flag) and measures the OpenGPU side of those 16 programs again with the same toolkit.
 
-Where OpenCuda does not build, the main causes are libraries it does not
+Where OpenGPU does not build, the main causes are libraries it does not
 have yet (Thrust, cuSPARSE, cuSOLVER, cuRAND, cuFFT, NCCL/MPI) and inline
 PTX assembly; the per-program first errors are in the run's logs.
 
@@ -155,8 +155,8 @@ alternating rounds:
 
 | | pp512 (t/s) | tg128 (t/s) |
 |---|---|---|
-| OpenCuda, this branch | 11,521 / 11,555 | 245.4 / 244.6 |
-| OpenCuda, toolkit before the night's changes (same session) | 11,512 / 11,221 | 246.7 / 251.8 |
+| OpenGPU, this branch | 11,521 / 11,555 | 245.4 / 244.6 |
+| OpenGPU, toolkit before the night's changes (same session) | 11,512 / 11,221 | 246.7 / 251.8 |
 | llama.cpp's SYCL backend (reference, measured 2026-11-27 on this machine) | 25,964 | 403 |
 
 `test-backend-ops -b CUDA0` with the same build: SOFT_MAX 215/215, RMS_NORM
@@ -172,12 +172,12 @@ still fails some, nondeterministically).
 ### Against the SYCL back end, 2026-12-03
 
 llama.cpp 559afe3 with one llama.cpp change, a matrix-vector launch shape for
-code compiled by OpenCuda (two warps and two rows per block instead of four
+code compiled by OpenGPU (two warps and two rows per block instead of four
 warps; `experiments/2026-12-03/llama-mmvq-intel-ocu.patch`), FA on,
 `OCU_COMPUTE_CAPABILITY=7.0`; SYCL with FA off (its faster setting here);
 `llama-bench -p 512 -n 128 -r 5`, two alternating rounds:
 
-| model | OpenCuda pp512 | SYCL pp512 | OpenCuda tg128 | SYCL tg128 |
+| model | OpenGPU pp512 | SYCL pp512 | OpenGPU tg128 | SYCL tg128 |
 |---|---|---|---|---|
 | Qwen3.6-35B-A3B UD-IQ3_S | 1,848 / 1,850 | 2,402 / 2,386 | 99.4 / 99.5 | 97.8 / 96.8 |
 | Inkling-2-Mini Q4_K_M | 551 / 552 | 414 / 415 | 49.9 / 49.9 | 46.6 / 47.2 |
@@ -193,7 +193,7 @@ bounds the small model. Details, the other things tried and the scripts:
 
 ## Runtime and library tests on the GPU
 
-Written for OpenCuda, run on the B70 (SPIR-V path): symbol copies
+Written for OpenGPU, run on the B70 (SPIR-V path): symbol copies
 (`rt_symbols` 32/32), managed memory (`rt_managed` 45/45), page-locked host
 memory used by kernels (`rt_pinned_mapped` 21/21), memory API (`rt_mem`
 49/49), warp shuffles and votes with short last warps (`rt_warp_lang`

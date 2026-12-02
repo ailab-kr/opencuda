@@ -4,15 +4,15 @@
 
 > DRAFT for review.
 
-OpenCuda follows the Contributor Covenant, version 2.1. The full text is
+OpenGPU follows the Contributor Covenant, version 2.1. The full text is
 not copied into this repository; it is published by the Contributor Covenant
 project at:
 
 <https://www.contributor-covenant.org/version/2/1/code_of_conduct/>
 
-By taking part in OpenCuda you agree to follow it in all OpenCuda spaces
+By taking part in OpenGPU you agree to follow it in all OpenGPU spaces
 (repositories, issue trackers, chat, mailing lists, events), and when
-officially representing OpenCuda elsewhere.
+officially representing OpenGPU elsewhere.
 
 Reports of unacceptable behaviour go to `CONDUCT_CONTACT` (a placeholder for a
 monitored address that is not read by the maintainers individually,

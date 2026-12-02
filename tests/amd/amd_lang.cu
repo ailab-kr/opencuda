@@ -135,7 +135,7 @@ __global__ void intrinsics(const int *a, const int *b, const float *f, const dou
     o[23] = __float_as_int(fminf(f[i], 1.5f));
 }
 
-/* 7. math functions (OpenCuda's device math library) */
+/* 7. math functions (OpenGPU's device math library) */
 __global__ void mathf(const float *x, float *out, int n)
 {
     int i = blockIdx.x * blockDim.x + threadIdx.x;

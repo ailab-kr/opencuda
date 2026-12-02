@@ -2,7 +2,7 @@
 
 **English** · [한국어](BACKEND_GUIDE.ko.md)
 
-> DRAFT for review. Code identifiers use the short prefix `ocu` (for OpenCuda).
+> DRAFT for review. Code identifiers use the short prefix `ocu` (for OpenGPU).
 
 This guide is for chip vendors and community members who want to run
 unmodified CUDA C++ programs on a new chip, GPU or NPU. A backend is one C

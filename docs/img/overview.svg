@@ -1,5 +1,5 @@
 <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 960 470" width="960" height="470" font-family="-apple-system, Segoe UI, Helvetica, Arial, sans-serif">
-  <title>OpenCuda overview: applications on top, a compatibility layer, the three core parts, and chips at the bottom</title>
+  <title>OpenGPU overview: applications on top, a compatibility layer, the three core parts, and chips at the bottom</title>
   <rect width="960" height="470" fill="#ffffff"/>
   <!-- applications -->
   <g>

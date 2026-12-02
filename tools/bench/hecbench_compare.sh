@@ -1,5 +1,5 @@
 #!/bin/bash
-# Build and run every HeCBench *-cuda program, unmodified, with OpenCuda
+# Build and run every HeCBench *-cuda program, unmodified, with OpenGPU
 # (ocu-nvcc --ocu-target=spirv, OpenCL backend) and with chipStar (cucc),
 # under the same rules, and record one CSV row per program and toolchain.
 #

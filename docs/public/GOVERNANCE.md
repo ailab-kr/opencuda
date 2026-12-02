@@ -6,14 +6,14 @@
 
 ## 1. Purpose
 
-OpenCuda exists to let CUDA C++ programs run on any chip whose maker
+OpenGPU exists to let CUDA C++ programs run on any chip whose maker
 provides a backend, and to measure how well each does so with a public,
-vendor-neutral test suite. OpenCuda is a shared piece of infrastructure.
+vendor-neutral test suite. OpenGPU is a shared piece of infrastructure.
 No single vendor, including any contributor's employer, controls it.
 
 ## 2. Steward
 
-OpenCuda is stewarded by a neutral non-profit organisation
+OpenGPU is stewarded by a neutral non-profit organisation
 [name of the steward, to be decided]. The steward:
 
 - holds the project name, domains and any trademarks, and the copyright
