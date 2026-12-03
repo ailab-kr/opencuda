@@ -34,7 +34,7 @@ int main(int argc, char **argv)
     FILE *fk = fopen(argv[1], "rb"); static char buf[1 << 20]; size_t nr = fread(buf, 1, sizeof buf - 1, fk); buf[nr] = 0; fclose(fk);
     const char *src = buf;
     cl_program p = clCreateProgramWithSource(ctx, 1, &src, NULL, &err);
-    char opt[256]; snprintf(opt, sizeof opt, "-cl-std=CL3.0 -DD=%d -DMT=%d -DSGW=%d -cl-intel-256-GRF-per-thread %s", D, MTv, SGWv, getenv("BOPT") ? getenv("BOPT") : "");
+    char opt[256]; snprintf(opt, sizeof opt, "-cl-std=CL3.0 -DD=%d -DMT=%d -DSGW=%d %s %s", D, MTv, SGWv, getenv("GRF128") ? "" : "-cl-intel-256-GRF-per-thread", getenv("BOPT") ? getenv("BOPT") : "");
     err = clBuildProgram(p, 1, &dev, opt, NULL, NULL);
     if (err) { static char log[200000]; clGetProgramBuildInfo(p, dev, CL_PROGRAM_BUILD_LOG, sizeof log, log, NULL); printf("build %d\n%s\n", err, log); return 1; }
     cl_kernel k = clCreateKernel(p, "ocu_fa", &err);
@@ -50,8 +50,9 @@ int main(int argc, char **argv)
     clSetKernelArg(k, a++, sizeof dQ, &dQ); clSetKernelArg(k, a++, 4, &qpitch); clSetKernelArg(k, a++, 8, &qhs);
     clSetKernelArg(k, a++, sizeof dK, &dK); clSetKernelArg(k, a++, 4, &kpitch); clSetKernelArg(k, a++, 8, &khs);
     clSetKernelArg(k, a++, sizeof dV, &dV); clSetKernelArg(k, a++, 4, &kpitch); clSetKernelArg(k, a++, 8, &khs);
-    clSetKernelArg(k, a++, sizeof dM, &dM); clSetKernelArg(k, a++, 4, &mp);
-    clSetKernelArg(k, a++, sizeof dO, &dO); clSetKernelArg(k, a++, 8, &ohs);
+    int hm = 1; long ohh = D;
+    clSetKernelArg(k, a++, sizeof dM, &dM); clSetKernelArg(k, a++, 4, &mp); clSetKernelArg(k, a++, 4, &hm);
+    clSetKernelArg(k, a++, sizeof dO, &dO); clSetKernelArg(k, a++, 8, &ohs); clSetKernelArg(k, a++, 8, &ohh);
     const int rows_wg = 8 * MTv * SGWv;
     size_t lws[2] = {(size_t)16 * SGWv, 1}, gws[2] = {(size_t)((nq + rows_wg - 1) / rows_wg) * 16 * SGWv, (size_t)H};
     for (int i = 0; i < 100; ++i) clEnqueueNDRangeKernel(cq, k, 2, NULL, gws, lws, 0, NULL, NULL);

@@ -3162,7 +3162,7 @@ static const char k_q8gemm_src[] =
 #pragma GCC diagnostic ignored "-Woverlength-strings"
 #endif
 /* FlashAttention forward (prefill) on XMX: f16 Q, K, V, f16 mask, f32 output, online softmax. A sub-group owns 8
-   query rows of one head (a work-group 8 sub-groups); per 32 key positions S = Q K^T by DPAS with K read by 2D
+   query rows of one head (a work-group 4 sub-groups); per 32 key positions S = Q K^T by DPAS with K read by 2D
    transposed block reads straight from the cache, the S accumulator (lane = key, component = row) is DPAS's A-operand
    layout so P = softmax goes into O += P V as is, V read with the VNNI transform; key blocks the mask hides for every
    row are skipped. Arc Pro B70: D 64, 512 x 512, 32 heads 114 us (llama.cpp's tile kernel 890). */
@@ -3757,7 +3757,9 @@ static cl_kernel fa_kernel(ocu_device *d, ocl_ops_dev *o, int D)
     cl_program prog = a->CreateProgramWithSource(d->ctx, 1, &src, NULL, &err);
     if (prog == NULL) return NULL;
     char opts[128];
-    snprintf(opts, sizeof opts, "-cl-std=CL3.0 -cl-intel-256-GRF-per-thread -DD=%d -DMT=1 -DSGW=8", D);
+    /* B70: head size 64 runs faster with more threads (128 registers: 942 -> 690 us at 512 x 4096 keys), 128 and up
+       needs the large register file (D 128 with 128 registers: 619 -> 1104 us) */
+    snprintf(opts, sizeof opts, "-cl-std=CL3.0 %s -DD=%d -DMT=1 -DSGW=4", D <= 64 ? "" : "-cl-intel-256-GRF-per-thread", D);
     err = a->BuildProgram(prog, 1, &d->entry->device, opts, NULL, NULL);
     cl_kernel k = err == CL_SUCCESS ? a->CreateKernel(prog, "ocu_fa", &err) : NULL;
     if (k == NULL && verbose()) fprintf(stderr, "ocu opencl: the attention kernel (D %d) does not build here (%d)\n", D, (int)err);
@@ -4065,8 +4067,8 @@ static ocu_status ops_execute(ocu_op_plan *pl, ocu_queue *q, const ocu_tensor *t
         ocu_queue *queue = q != NULL ? q : d->sync_q;
         const ocl_api *a = ocl_load();
         const int qp = (int)(pl->fa_qr * 2), kp = (int)(pl->fa_kr * 2), vp = (int)(pl->fa_vr * 2), mp = (int)pl->fa_mr;
-        const int rows_wg = 8 * 8;   /* MT 1, SGW 8 */
-        size_t lws[2] = {128, 1}, gws[2] = {(size_t)((pl->fa_nq + rows_wg - 1) / rows_wg) * 128, (size_t)pl->fa_H};
+        const int rows_wg = 8 * 4;   /* MT 1, SGW 4 */
+        size_t lws[2] = {64, 1}, gws[2] = {(size_t)((pl->fa_nq + rows_wg - 1) / rows_wg) * 64, (size_t)pl->fa_H};
         cl_event ev = NULL;
         pthread_mutex_lock(&ops_lock);
         cl_uint i = 0;

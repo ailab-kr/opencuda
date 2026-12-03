@@ -33,11 +33,16 @@ kernel void ocu_fa(int nq, int nkv, int H, int Hkv, float scale,
     if (q0 >= nq) return;
     global const half *Qh = Q + h * q_hs, *Kh = K + hk * k_hs, *Vh = V + hk * v_hs;
 
+#ifndef QRELOAD
+#define QRELOAD (D > 128)
+#endif
+#if !QRELOAD
     ushort8 qa[MT][KC];
     for (int mt = 0; mt < MT; ++mt)
         for (int kc = 0; kc < KC; ++kc)
             intel_sub_group_2d_block_read_16b_8r16x1c((global void *)Qh, D * 2, nq, q_pitch, (int2)(16 * kc, q0 + 8 * mt),
                                                       (private ushort *)&qa[mt][kc]);
+#endif
     float8 o[MT][NTO];
     float8 mrow[MT], lrow[MT];
     for (int mt = 0; mt < MT; ++mt) {
@@ -72,8 +77,15 @@ kernel void ocu_fa(int nq, int nkv, int H, int Hkv, float scale,
                                                                 (private uint *)&tk);
             const int8 b0 = as_int8(tk.even), b1 = as_int8(tk.odd);
             for (int mt = 0; mt < MT; ++mt) {
-                s[mt][0] = intel_sub_group_f16_f16_matrix_mad_k16(as_short8(qa[mt][kc]), b0, s[mt][0]);
-                s[mt][1] = intel_sub_group_f16_f16_matrix_mad_k16(as_short8(qa[mt][kc]), b1, s[mt][1]);
+#if QRELOAD
+                // large heads: Q is read again (L1) instead of held in registers for the whole loop
+                ushort8 qk;
+                intel_sub_group_2d_block_read_16b_8r16x1c((global void *)Qh, D * 2, nq, q_pitch, (int2)(16 * kc, q0 + 8 * mt), (private ushort *)&qk);
+#else
+                const ushort8 qk = qa[mt][kc];
+#endif
+                s[mt][0] = intel_sub_group_f16_f16_matrix_mad_k16(as_short8(qk), b0, s[mt][0]);
+                s[mt][1] = intel_sub_group_f16_f16_matrix_mad_k16(as_short8(qk), b1, s[mt][1]);
             }
         }
         // online softmax

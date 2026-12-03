@@ -331,3 +331,7 @@ FlashAttention ran at 2.4 TFLOPS (890 us of 33 ms per pp512 pass).
 
 Standalone (causal, 512 queries): D 64 x 512 keys 114 us (tile kernel 890); D 128 x 4096
 keys 26.7 TFLOPS; D 256 runs short of registers (2.3-4.4 ms at 4096 keys): next.
+Register file by head size (`fa_proto.c`, `GRF128=1`): D 64 runs faster with the default 128 registers (more threads:
+942 -> 690 us at 512 x 4096 keys), D 128 needs 256 (619 vs 1104 us), D 256 the same either way; four sub-groups
+per work-group slightly better than eight. Re-reading Q from L1 per key block instead of holding it (`QRELOAD`)
+halved D 256's speed. In llama.cpp: Llama-3.2-1B pp512 / pp4096 with FA **19456 / 17908** t/s (SYCL 20977 / 18999).
