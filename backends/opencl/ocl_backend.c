@@ -3029,8 +3029,17 @@ static const char k_q8gemm_src[] =
     "#if QT == 8\n"
     "#define BS 34\n"
     "#define BV 32\n"
-    "#elif QT == 40\n"
+    "#elif QT == 40 || QT == 30\n"
     "#define BS 18\n"
+    "#define BV 32\n"
+    "#elif QT == 31\n"
+    "#define BS 20\n"
+    "#define BV 32\n"
+    "#elif QT == 50\n"
+    "#define BS 22\n"
+    "#define BV 32\n"
+    "#elif QT == 51\n"
+    "#define BS 24\n"
     "#define BV 32\n"
     "#elif QT == 4\n"
     "#define BS 144\n"
@@ -3064,6 +3073,33 @@ static const char k_q8gemm_src[] =
     "    float16 v;\n"
     "    for (int i = 0; i < 16; ++i) v[i] = kv4[nib[i]];\n"
     "    return convert_half16(v * d);\n"
+    "#elif QT == 30 || QT == 31 || QT == 50 || QT == 51\n"
+    "    // GGML q4_0 / q4_1 / q5_0 / q5_1: values 0..15 the low nibbles of qs, 16..31 the high ones; q5: bit k + i of qh is the\n"
+    "    // fifth bit of value k + i\n"
+    "#if QT == 30\n"
+    "    const uchar16 qs = ld16(blk + 2);\n"
+    "#elif QT == 31\n"
+    "    const uchar16 qs = ld16(blk + 4);\n"
+    "#elif QT == 50\n"
+    "    const uchar16 qs = ld16(blk + 6);\n"
+    "    const uint qh = (uint)((global const ushort *)(blk + 2))[0] | ((uint)((global const ushort *)(blk + 2))[1] << 16);\n"
+    "#else\n"
+    "    const uchar16 qs = ld16(blk + 8);\n"
+    "    const uint qh = (uint)((global const ushort *)(blk + 4))[0] | ((uint)((global const ushort *)(blk + 4))[1] << 16);\n"
+    "#endif\n"
+    "    uchar16 q = k ? qs >> (uchar)4 : qs & (uchar)15;\n"
+    "#if QT >= 50\n"
+    "    const uint hb = qh >> k;\n"
+    "    for (int i = 0; i < 16; ++i) q[i] |= (uchar)(((hb >> i) & 1u) << 4);\n"
+    "#endif\n"
+    "    const float16 v = convert_float16(q);\n"
+    "#if QT == 30\n"
+    "    return convert_half16((v - 8.0f) * d);\n"
+    "#elif QT == 50\n"
+    "    return convert_half16((v - 16.0f) * d);\n"
+    "#else\n"
+    "    return convert_half16(v * d + vload_half(1, (global const half *)blk));\n"
+    "#endif\n"
     "#elif QT == 4 || QT == 5\n"
     "    const int j = k >> 5, l0 = k & 16;\n"
     "    global const uchar *sc = blk + 4;\n"
@@ -3323,7 +3359,7 @@ typedef struct ocu_op_plan {
     int         qm;         /* OCU_OP_QMATMUL (NF4) plan */
     int         qg, E, R;   /* grouped QMATMUL plan: 4, 5 (Q4_K, Q5_K), 22, 21 (IQ2_S, IQ3_S), experts, rows of A;
                                8: the dense quantised form (M, N, K, wstride = bytes per weight row, qt) */
-    int         qt;         /* dense quantised form: the kernel's QT (8, 4, 5, 6, 44, 40) */
+    int         qt;         /* dense quantised form: the kernel's QT (8, 4, 5, 6, 44, 40, 30, 31, 50, 51) */
     int         fa, fa_D, fa_H, fa_Hkv, fa_nq, fa_nkv, fa_mask;   /* OCU_OP_ATTENTION plan */
     long        fa_qs, fa_qr, fa_ks, fa_kr, fa_vs, fa_vr, fa_mr, fa_oq, fa_oh;
     float       fa_scale;
@@ -3334,7 +3370,7 @@ typedef struct ocu_op_plan {
 } ocl_gemm_plan;
 
 static pthread_mutex_t ops_lock = PTHREAD_MUTEX_INITIALIZER;
-typedef struct { ocu_device *dev; cl_kernel k[4]; cl_kernel kp[4]; cl_kernel kt[4][4][4][2]; cl_kernel reduce; int state; int xmx; cl_kernel hk[2][3][4][2]; cl_kernel hk4[2][3][4][2]; cl_kernel nf4; int blk; cl_kernel q4kmoe[2]; cl_kernel iqmoe[2]; cl_kernel qxg[6]; cl_kernel fa[17]; } ocl_ops_dev; /* state: 0 new, 1 ok, -1 no */
+typedef struct { ocu_device *dev; cl_kernel k[4]; cl_kernel kp[4]; cl_kernel kt[4][4][4][2]; cl_kernel reduce; int state; int xmx; cl_kernel hk[2][3][4][2]; cl_kernel hk4[2][3][4][2]; cl_kernel nf4; int blk; cl_kernel q4kmoe[2]; cl_kernel iqmoe[2]; cl_kernel qxg[10]; cl_kernel fa[17]; } ocl_ops_dev; /* state: 0 new, 1 ok, -1 no */
 static ocl_ops_dev ops_devs[16];
 
 static int ops_enabled(ocu_device *d)
@@ -3676,6 +3712,10 @@ static int qd_qt(ocu_dtype dt)
     case OCU_DT_Q6_K: return 6;
     case OCU_DT_IQ4_XS: return 44;
     case OCU_DT_IQ4_NL: return 40;
+    case OCU_DT_Q4_B32: return 30;
+    case OCU_DT_Q4_1: return 31;
+    case OCU_DT_Q5_0: return 50;
+    case OCU_DT_Q5_1: return 51;
     default: return 0;
     }
 }
@@ -3709,7 +3749,8 @@ static ocu_status q8_shape(const ocu_op_desc *d, ocl_gemm_plan *p)
 }
 static cl_kernel q8gemm_kernel(ocu_device *d, ocl_ops_dev *o, int qt)
 {
-    const int slot = qt == 8 ? 0 : qt == 4 ? 1 : qt == 5 ? 2 : qt == 6 ? 3 : qt == 44 ? 4 : 5;
+    const int slot = qt == 8 ? 0 : qt == 4 ? 1 : qt == 5 ? 2 : qt == 6 ? 3 : qt == 44 ? 4 : qt == 40 ? 5 : qt == 30 ? 6 : qt == 31 ? 7 :
+                     qt == 50 ? 8 : 9;
     if (o->qxg[slot] != NULL) return o->qxg[slot];
     const ocl_api *a = ocl_load();
     cl_int err = CL_SUCCESS;
@@ -3898,7 +3939,8 @@ static ocu_status ops_plan(ocu_device *dev, const ocu_op_desc *d, ocu_op_plan **
                 }
             }
             snprintf(pl->name, sizeof pl->name, "ocu_qx_gemm(xmx %s) M%d N%d K%d split %d",
-                     pl->qt == 8 ? "q8_0" : pl->qt == 4 ? "q4_K" : pl->qt == 5 ? "q5_K" : pl->qt == 6 ? "q6_K" : pl->qt == 44 ? "iq4_xs" : "iq4_nl",
+                     pl->qt == 8 ? "q8_0" : pl->qt == 4 ? "q4_K" : pl->qt == 5 ? "q5_K" : pl->qt == 6 ? "q6_K" : pl->qt == 44 ? "iq4_xs" :
+                     pl->qt == 40 ? "iq4_nl" : pl->qt == 30 ? "q4_0" : pl->qt == 31 ? "q4_1" : pl->qt == 50 ? "q5_0" : "q5_1",
                      pl->M, pl->N, pl->K, pl->S);
         } else
             snprintf(pl->name, sizeof pl->name, pl->qg > 5 ? "ocu_iq%d_moe(xmx) E%d R%d N%d K%d" : "ocu_q%dk_moe(xmx) E%d R%d N%d K%d",
