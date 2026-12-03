@@ -16,7 +16,10 @@
 #define SGW 8
 #endif
 #define KC (D / 16)
-#define NTO (D / 16)
+#ifndef DSPLIT
+#define DSPLIT 1
+#endif
+#define NTO (D / 16 / DSPLIT)   // O tiles this work-group owns: head dimensions [dbase, dbase + D / DSPLIT)
 #define BC 32
 
 __attribute__((intel_reqd_sub_group_size(16))) __attribute__((reqd_work_group_size(16 * SGW, 1, 1)))
@@ -29,6 +32,7 @@ kernel void ocu_fa(int nq, int nkv, int H, int Hkv, float scale,
 {
     const int sg = get_sub_group_id(), lane = get_sub_group_local_id();
     const int h = get_group_id(1), hk = h / (H / Hkv);
+    const int dbase = (int)get_group_id(2) * (D / DSPLIT);
     const int q0 = (get_group_id(0) * SGW + sg) * (8 * MT);
     if (q0 >= nq) return;
     global const half *Qh = Q + h * q_hs, *Kh = K + hk * k_hs, *Vh = V + hk * v_hs;
@@ -119,7 +123,7 @@ kernel void ocu_fa(int nq, int nkv, int H, int Hkv, float scale,
             for (int dt = 0; dt < NTO; ++dt) {
                 uint8 vb;
                 intel_sub_group_2d_block_read_transform_16b_16r16x1c((global void *)Vh, D * 2, nkv, v_pitch,
-                                                                     (int2)(16 * dt, kv0 + 16 * t), (private uint *)&vb);
+                                                                     (int2)(dbase + 16 * dt, kv0 + 16 * t), (private uint *)&vb);
                 for (int mt = 0; mt < MT; ++mt)
                     o[mt][dt] = intel_sub_group_f16_f16_matrix_mad_k16(pa[mt][t], as_int8(vb), o[mt][dt]);
             }
@@ -131,7 +135,7 @@ kernel void ocu_fa(int nq, int nkv, int H, int Hkv, float scale,
             const float a[8] = {v.s0, v.s1, v.s2, v.s3, v.s4, v.s5, v.s6, v.s7};
             for (int r = 0; r < 8; ++r) {
                 const int q = q0 + 8 * mt + r;
-                if (q < nq) O[(long)q * o_qs + (long)h * o_hs + 16 * dt + lane] = a[r];
+                if (q < nq) O[(long)q * o_qs + (long)h * o_hs + dbase + 16 * dt + lane] = a[r];
             }
         }
     }

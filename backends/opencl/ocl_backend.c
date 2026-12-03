@@ -3178,7 +3178,10 @@ static const char k_fa_src[] =
     "#define SGW 8\n"
     "#endif\n"
     "#define KC (D / 16)\n"
-    "#define NTO (D / 16)\n"
+    "#ifndef DSPLIT\n"
+    "#define DSPLIT 1\n"
+    "#endif\n"
+    "#define NTO (D / 16 / DSPLIT)   // O tiles this work-group owns: head dimensions [dbase, dbase + D / DSPLIT)\n"
     "#define BC 32\n"
     "\n"
     "__attribute__((intel_reqd_sub_group_size(16))) __attribute__((reqd_work_group_size(16 * SGW, 1, 1)))\n"
@@ -3191,15 +3194,21 @@ static const char k_fa_src[] =
     "{\n"
     "    const int sg = get_sub_group_id(), lane = get_sub_group_local_id();\n"
     "    const int h = get_group_id(1), hk = h / (H / Hkv);\n"
+    "    const int dbase = (int)get_group_id(2) * (D / DSPLIT);\n"
     "    const int q0 = (get_group_id(0) * SGW + sg) * (8 * MT);\n"
     "    if (q0 >= nq) return;\n"
     "    global const half *Qh = Q + h * q_hs, *Kh = K + hk * k_hs, *Vh = V + hk * v_hs;\n"
     "\n"
+    "#ifndef QRELOAD\n"
+    "#define QRELOAD (D > 128)\n"
+    "#endif\n"
+    "#if !QRELOAD\n"
     "    ushort8 qa[MT][KC];\n"
     "    for (int mt = 0; mt < MT; ++mt)\n"
     "        for (int kc = 0; kc < KC; ++kc)\n"
     "            intel_sub_group_2d_block_read_16b_8r16x1c((global void *)Qh, D * 2, nq, q_pitch, (int2)(16 * kc, q0 + 8 * mt),\n"
     "                                                      (private ushort *)&qa[mt][kc]);\n"
+    "#endif\n"
     "    float8 o[MT][NTO];\n"
     "    float8 mrow[MT], lrow[MT];\n"
     "    for (int mt = 0; mt < MT; ++mt) {\n"
@@ -3234,8 +3243,15 @@ static const char k_fa_src[] =
     "                                                                (private uint *)&tk);\n"
     "            const int8 b0 = as_int8(tk.even), b1 = as_int8(tk.odd);\n"
     "            for (int mt = 0; mt < MT; ++mt) {\n"
-    "                s[mt][0] = intel_sub_group_f16_f16_matrix_mad_k16(as_short8(qa[mt][kc]), b0, s[mt][0]);\n"
-    "                s[mt][1] = intel_sub_group_f16_f16_matrix_mad_k16(as_short8(qa[mt][kc]), b1, s[mt][1]);\n"
+    "#if QRELOAD\n"
+    "                // large heads: Q is read again (L1) instead of held in registers for the whole loop\n"
+    "                ushort8 qk;\n"
+    "                intel_sub_group_2d_block_read_16b_8r16x1c((global void *)Qh, D * 2, nq, q_pitch, (int2)(16 * kc, q0 + 8 * mt), (private ushort *)&qk);\n"
+    "#else\n"
+    "                const ushort8 qk = qa[mt][kc];\n"
+    "#endif\n"
+    "                s[mt][0] = intel_sub_group_f16_f16_matrix_mad_k16(as_short8(qk), b0, s[mt][0]);\n"
+    "                s[mt][1] = intel_sub_group_f16_f16_matrix_mad_k16(as_short8(qk), b1, s[mt][1]);\n"
     "            }\n"
     "        }\n"
     "        // online softmax\n"
@@ -3269,7 +3285,7 @@ static const char k_fa_src[] =
     "            for (int dt = 0; dt < NTO; ++dt) {\n"
     "                uint8 vb;\n"
     "                intel_sub_group_2d_block_read_transform_16b_16r16x1c((global void *)Vh, D * 2, nkv, v_pitch,\n"
-    "                                                                     (int2)(16 * dt, kv0 + 16 * t), (private uint *)&vb);\n"
+    "                                                                     (int2)(dbase + 16 * dt, kv0 + 16 * t), (private uint *)&vb);\n"
     "                for (int mt = 0; mt < MT; ++mt)\n"
     "                    o[mt][dt] = intel_sub_group_f16_f16_matrix_mad_k16(pa[mt][t], as_int8(vb), o[mt][dt]);\n"
     "            }\n"
@@ -3281,7 +3297,7 @@ static const char k_fa_src[] =
     "            const float a[8] = {v.s0, v.s1, v.s2, v.s3, v.s4, v.s5, v.s6, v.s7};\n"
     "            for (int r = 0; r < 8; ++r) {\n"
     "                const int q = q0 + 8 * mt + r;\n"
-    "                if (q < nq) O[(long)q * o_qs + (long)h * o_hs + 16 * dt + lane] = a[r];\n"
+    "                if (q < nq) O[(long)q * o_qs + (long)h * o_hs + dbase + 16 * dt + lane] = a[r];\n"
     "            }\n"
     "        }\n"
     "    }\n"
@@ -3759,7 +3775,10 @@ static cl_kernel fa_kernel(ocu_device *d, ocl_ops_dev *o, int D)
     char opts[128];
     /* B70: head size 64 runs faster with more threads (128 registers: 942 -> 690 us at 512 x 4096 keys), 128 and up
        needs the large register file (D 128 with 128 registers: 619 -> 1104 us) */
-    snprintf(opts, sizeof opts, "-cl-std=CL3.0 %s -DD=%d -DMT=1 -DSGW=4", D <= 64 ? "" : "-cl-intel-256-GRF-per-thread", D);
+    /* head size above 128: two work-groups per rows share the head dimension of O (each recomputes S), so a thread
+       holds half of O (D 256, 16 heads, 512 x 4096 keys: 2311 -> 1762 us) */
+    snprintf(opts, sizeof opts, "-cl-std=CL3.0 %s -DD=%d -DMT=1 -DSGW=4 -DQRELOAD=0 -DDSPLIT=%d",
+             D <= 64 ? "" : "-cl-intel-256-GRF-per-thread", D, D > 128 ? 2 : 1);
     err = a->BuildProgram(prog, 1, &d->entry->device, opts, NULL, NULL);
     cl_kernel k = err == CL_SUCCESS ? a->CreateKernel(prog, "ocu_fa", &err) : NULL;
     if (k == NULL && verbose()) fprintf(stderr, "ocu opencl: the attention kernel (D %d) does not build here (%d)\n", D, (int)err);
@@ -4068,7 +4087,8 @@ static ocu_status ops_execute(ocu_op_plan *pl, ocu_queue *q, const ocu_tensor *t
         const ocl_api *a = ocl_load();
         const int qp = (int)(pl->fa_qr * 2), kp = (int)(pl->fa_kr * 2), vp = (int)(pl->fa_vr * 2), mp = (int)pl->fa_mr;
         const int rows_wg = 8 * 4;   /* MT 1, SGW 4 */
-        size_t lws[2] = {64, 1}, gws[2] = {(size_t)((pl->fa_nq + rows_wg - 1) / rows_wg) * 64, (size_t)pl->fa_H};
+        size_t lws[3] = {64, 1, 1}, gws[3] = {(size_t)((pl->fa_nq + rows_wg - 1) / rows_wg) * 64, (size_t)pl->fa_H,
+                                              (size_t)(pl->fa_D > 128 ? 2 : 1)};
         cl_event ev = NULL;
         pthread_mutex_lock(&ops_lock);
         cl_uint i = 0;
@@ -4092,7 +4112,7 @@ static ocu_status ops_execute(ocu_op_plan *pl, ocu_queue *q, const ocu_tensor *t
         err |= a->SetKernelArgSVMPointer(pl->k, i++, to->data);
         err |= a->SetKernelArg(pl->k, i++, sizeof(long), &pl->fa_oq);
         err |= a->SetKernelArg(pl->k, i++, sizeof(long), &pl->fa_oh);
-        if (err == CL_SUCCESS) err = a->EnqueueNDRangeKernel(queue->q, pl->k, 2, NULL, gws, lws, 0, NULL, &ev);
+        if (err == CL_SUCCESS) err = a->EnqueueNDRangeKernel(queue->q, pl->k, 3, NULL, gws, lws, 0, NULL, &ev);
         pthread_mutex_unlock(&ops_lock);
         if (err == CL_SUCCESS && trace_on()) trace_add_name(pl->name, ev);
         return finish_enqueue(queue, q == NULL, err, ev);

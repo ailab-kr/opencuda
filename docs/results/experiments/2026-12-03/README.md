@@ -335,3 +335,8 @@ Register file by head size (`fa_proto.c`, `GRF128=1`): D 64 runs faster with the
 942 -> 690 us at 512 x 4096 keys), D 128 needs 256 (619 vs 1104 us), D 256 the same either way; four sub-groups
 per work-group slightly better than eight. Re-reading Q from L1 per key block instead of holding it (`QRELOAD`)
 halved D 256's speed. In llama.cpp: Llama-3.2-1B pp512 / pp4096 with FA **19456 / 17908** t/s (SYCL 20977 / 18999).
+
+Head size 256 (`DSPLIT`): two work-groups share the head dimension of O for the same rows (each recomputes
+S, so a thread holds half of O): 512 x 4096 keys, 16 heads 2311 -> 1762 us, 24 heads 4405 -> 2714 us (D 128 is
+faster unsplit). With FA on: Qwen3.8-27B pp512 / pp4096 **930 / 900** t/s (SYCL 778 / 780), Qwen3.6 UD-Q4_K_XL
+3275 / 3104 (SYCL 3236 / 3224), Gemma-3-1B 12065 / 12462 (SYCL 15363 / 16619).
