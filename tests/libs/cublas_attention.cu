@@ -97,6 +97,7 @@ int main()
     bad += run(h, 8, 2, 128, 300, 128, true, skipped);
     bad += run(h, 2, 1, 17, 64, 256, true, skipped);
     bad += run(h, 6, 3, 1, 50, 128, true, skipped);       // one query row
+    cublasDestroy(h);
     if (skipped) { std::printf("SKIP: no attention operation on this backend (CUBLAS_STATUS_NOT_SUPPORTED)\n"); return bad ? 1 : 0; }
     std::printf("%s\n", bad ? "FAIL" : "PASS");
     return bad ? 1 : 0;
