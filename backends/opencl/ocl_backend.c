@@ -2796,6 +2796,10 @@ static const char k_nf4_src[] =
     "}\n"
 ;
 
+#if defined(__GNUC__)
+#pragma GCC diagnostic push
+#pragma GCC diagnostic ignored "-Woverlength-strings"
+#endif
 static const char k_q4kmoe_src[] =
     "// Grouped (mixture-of-experts) GEMM with GGML Q4_K weights on XMX: for expert e and rows r in\n"
     "// [idx[e], idx[e+1]), C[idx[E+1+r], n] = sum_k A[r,k] (f16) * dequant(W_e)[n,k], f32 accumulation.\n"
@@ -2897,6 +2901,9 @@ static const char k_q4kmoe_src[] =
     "    }\n"
     "}\n"
 ;
+#if defined(__GNUC__)
+#pragma GCC diagnostic pop
+#endif
 #define OCU_Q4KMOE_SGN 8
 
 typedef struct ocu_op_plan {
