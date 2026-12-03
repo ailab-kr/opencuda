@@ -26,22 +26,19 @@
  *   __vcmpne4(a, b)  0xff in each byte where the bytes differ, 0x00 where
  *                    they are equal.
  */
+/* Both in a few whole-word operations (no loop over bytes): GPUs without byte
+   SIMD instructions (Intel Xe) ran a dozen or more instructions per byte. The
+   high bit of each byte is handled apart so no carry or borrow crosses bytes. */
 OCU_LANG_FN unsigned int __vsub4(unsigned int a, unsigned int b)
 {
-    unsigned int r = 0;
-    for (int i = 0; i < 4; ++i) {
-        r |= (((a >> (8 * i)) - (b >> (8 * i))) & 0xffu) << (8 * i);
-    }
-    return r;
+    return ((a | 0x80808080u) - (b & 0x7f7f7f7fu)) ^ ((a ^ ~b) & 0x80808080u);
 }
 
 OCU_LANG_FN unsigned int __vcmpne4(unsigned int a, unsigned int b)
 {
-    unsigned int r = 0;
-    for (int i = 0; i < 4; ++i) {
-        if (((a >> (8 * i)) & 0xffu) != ((b >> (8 * i)) & 0xffu)) r |= 0xffu << (8 * i);
-    }
-    return r;
+    const unsigned int x = a ^ b;   /* a byte is non-zero where the bytes differ */
+    const unsigned int t = (((x & 0x7f7f7f7fu) + 0x7f7f7f7fu) | x) & 0x80808080u;
+    return (t >> 7) * 0xffu;
 }
 
 /*
