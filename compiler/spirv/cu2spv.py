@@ -860,7 +860,7 @@ def main(argv):
     llvm_as = tool("llvm-as", "OCU_SPV_LLVM_AS")
     llc = tool("llc", "OCU_SPV_LLC")
     # SPIR-V extensions the OpenCL drivers take (all of them would add ones a driver refuses)
-    ext = os.environ.get("OCU_SPV_EXT", "+SPV_EXT_shader_atomic_float_add,+SPV_KHR_no_integer_wrap_decoration,+SPV_INTEL_subgroups,+SPV_KHR_integer_dot_product")
+    ext = os.environ.get("OCU_SPV_EXT", "+SPV_EXT_shader_atomic_float_add,+SPV_KHR_no_integer_wrap_decoration,+SPV_INTEL_subgroups,+SPV_KHR_integer_dot_product,+SPV_KHR_shader_clock")
     arch = int(re.sub(r"\D", "", a.arch) or 80) * 10
     with tempfile.TemporaryDirectory() as tmp:
         t = Path(a.keep) if a.keep else Path(tmp)

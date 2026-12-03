@@ -230,3 +230,48 @@ Split-K for the quantised GEMM (`exp15_sk.sh`): with 80 work-groups and K 17408 
 projection) the last wave was mostly empty; four K slices plus a reduction: 1955 -> 1434 + 145 us.
 Only for K >= 8192 (Qwen3.6's K 4096 products got 3% slower split). Qwen3.8-27B pp512 890 -> **917**
 (SYCL 773: 1.19x); Qwen3.6 UD-Q4_K_XL 3057, UD-IQ3_S 2637 (unchanged within noise).
+
+## Exp 17-18 (same day): every llama.cpp operator, and training
+
+`exp17_full.sh`: test-backend-ops (eval mode) for each of llama.cpp's operators on the
+OpenGPU build: **all 119 operators that have tests pass**. The one failure is SLEEP
+(a debugging operator): its kernel reads PTX `%globaltimer` by inline assembly, which
+the SPIR-V path cannot compile (and SPIR-V device code has no `clock64()` either; the
+B70's driver advertises no kernel clock extension). Known gap.
+
+Training (`exp18_train.sh`, `exp18b_train.sh`): llama.cpp's `llama-finetune` (full
+fine-tuning, AdamW) of Qwen3-0.6B in F32 (converted from the published HF weights),
+context 512, one epoch over 400 KB of llama.cpp's own documentation:
+
+| | OpenGPU | SYCL |
+|---|---|---|
+| train loss / accuracy | 3.987 / 37.30% | 3.994 / 37.19% (second run 3.934 / 38.15%) |
+| epoch time | 2:49 | 2:48 - 3:06 |
+| runs repeat bit for bit | yes | no |
+
+Forward results of the untrained F32 model agree (perplexity 14.6850 vs 14.6825 over 40
+chunks), and a fine-tuned model evaluates the same on both backends (130.645 vs
+130.648). The validation loss of the trained models differs (6.35 vs 5.77-5.85), but this
+recipe is unstable on both backends (both fine-tuned models score far worse on the
+training text than the original, 99-131 vs 14.7, and SYCL's two runs differ), so it is
+not a correctness signal. The check that is: `test-backend-ops grad` (backward passes
+against numerical gradients) passes everything on OpenGPU except EXPM1 and SOFTPLUS
+(negative inputs), which fail the same way on the CPU and SYCL backends (ggml's
+gradients, not the device); the run stops at REGLU, which ggml has no backward pass for.
+
+Two things that did not help (kept for the record): software-pipelining the gated
+delta-net's token loop (`mk_gdn_llama.py`: 755 -> 1233 us, register pressure; 2 or 8
+columns per warp instead of 4: 1099 / 912 us), and, for small-model generation, dropping
+the per-launch event (`OCU_OPENCL_LAZY_EVENTS`; `launch_lat.c`: the GPU itself starts
+dependent kernels 0.3 us apart; generation is GPU-bound, 271 kernels a token on
+Qwen3-0.6B).
+
+## Exp 19 (same day): clock64() on the SPIR-V path; SLEEP
+
+`clk_probe.cu`: the B70's driver runs SPIR-V OpReadClockKHR (SPV_KHR_shader_clock, not advertised as an
+OpenCL extension); device and sub-group scope read the same counter, about 2.6 G ticks/s (core cycles). OpenGPU
+now declares `clock64()` (SPIR-V: OpReadClockKHR; CPU path: the host's steady clock in ns) and cu2spv
+enables the extension (`tests/runtime/rt_clock.cu`). With llama.cpp's SLEEP kernel reading it in place of PTX
+`%globaltimer` (cycles / 4 as nanoseconds: at least the requested time for clocks up to 4 GHz; in
+`llama-opengpu-intel.patch`, now the full diff: mmvq.cu, vecdotq.cuh, mmq.cu, ggml-cuda.cu, sleep.cu), SLEEP passes
+3/3: every llama.cpp operator with tests runs on OpenGPU.

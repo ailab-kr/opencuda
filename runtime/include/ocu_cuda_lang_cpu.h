@@ -33,6 +33,7 @@
 #include <time.h>
 
 #include <atomic>
+#include <chrono>
 #include <cmath>
 #include <cstddef>
 #include <cstdint>
@@ -345,6 +346,11 @@ inline void __syncthreads() { ocu_cpu_barrier(); }
 inline void __threadfence() { std::atomic_thread_fence(std::memory_order_seq_cst); }
 inline void __threadfence_block() { std::atomic_thread_fence(std::memory_order_seq_cst); }
 inline void __threadfence_system() { std::atomic_thread_fence(std::memory_order_seq_cst); }
+/* clock64(): a monotonic counter (here nanoseconds of the host's steady clock) */
+inline long long clock64()
+{
+    return (long long)std::chrono::duration_cast<std::chrono::nanoseconds>(std::chrono::steady_clock::now().time_since_epoch()).count();
+}
 
 /* ---- atomics ---------------------------------------------------------------- */
 
