@@ -845,6 +845,9 @@ if(TARGET ocu_cublas_cpu)
   # the real-type level 1 / 2 family and cublasDotEx against the reference loops
   ocu_add_cpu_cu_executable(cublas_level1 libs/cublas_level1.cu LIBRARIES ocu_cublas_cpu)
   add_test(NAME cublas_level1_cpu COMMAND cublas_level1)
+  # the grouped Q4_K extension: NOT_SUPPORTED on the CPU path (SKIP); on GPUs with XMX run the same program by hand
+  ocu_add_cpu_cu_executable(cublas_grouped_q4k libs/cublas_grouped_q4k.cu LIBRARIES ocu_cublas_cpu)
+  add_test(NAME cublas_grouped_q4k_cpu COMMAND cublas_grouped_q4k)
 endif()
 # The reference BLAS cases (conformance/oracle) through the library, for
 # the functions it offers.

@@ -20,6 +20,30 @@ extern "C" {
  */
 cublasStatus_t ocublasGemmNF4(cublasHandle_t handle, int M, int N, int K, const void *A, int lda,
                               const unsigned char *W, const float *absmax, float beta, float *C, int ldc);
+
+#define OCU_CUBLAS_HAVE_GROUPED_Q4K_GEMM 1
+/*
+ * Grouped (mixture-of-experts) product with GGML Q4_K weights, row-major:
+ * for each expert e < E and each row r in [idx[e], idx[e+1]),
+ *     C[idx[E+1+r] * ldc + n] = sum_k A[r * lda + k] * dequant(W_e)[n, k],  n < N  (overwritten, no beta).
+ * A: f16 (__half) [R, K], lda a multiple of 8, 64-byte aligned. W: expert e at W + e * w_expert_stride bytes,
+ * N rows of K/256 Q4_K blocks (144 bytes: binary16 d and dmin, 12 bytes of 6-bit sub-block scales and mins,
+ * 128 bytes of 4-bit values; GGML's block_q4_K), 16-byte aligned. idx: int32 [E + 1 + R] on the device:
+ * nondecreasing row bounds per expert (idx[0] = 0, idx[E] = R), then the output row of each row of A
+ * (rows outside [0, c_rows) are skipped). C: f32 with c_rows rows of stride ldc. K % 256 == 0.
+ * Weights are converted to binary16 for the product (f32 accumulation): results match a dequantise-to-f16
+ * GEMM, not llama.cpp's integer MMQ, in the last bits.
+ * CUBLAS_STATUS_NOT_SUPPORTED when the device or the arguments are not supported.
+ */
+cublasStatus_t ocublasGemmGroupedQ4K(cublasHandle_t handle, int E, int R, int N, int K, const void *A, int lda,
+                                     const void *W, long long w_expert_stride, const int *idx, float *C,
+                                     int c_rows, int ldc);
+/* The same with GGML Q5_K weights (176-byte blocks: d, dmin, 12 bytes of scales and mins, 32 bytes of
+   fifth bits, 128 bytes of low 4 bits; GGML's block_q5_K). */
+#define OCU_CUBLAS_HAVE_GROUPED_Q5K_GEMM 1
+cublasStatus_t ocublasGemmGroupedQ5K(cublasHandle_t handle, int E, int R, int N, int K, const void *A, int lda,
+                                     const void *W, long long w_expert_stride, const int *idx, float *C,
+                                     int c_rows, int ldc);
 #ifdef __cplusplus
 }
 #endif
