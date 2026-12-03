@@ -1,6 +1,6 @@
-diff -ru llama-ocu-src/ggml/src/ggml-cuda/ggml-cuda.cu llama-ocu-src-q8/ggml/src/ggml-cuda/ggml-cuda.cu
+diff -ru llama-ocu-src/ggml/src/ggml-cuda/ggml-cuda.cu llama-ocu-src-ids/ggml/src/ggml-cuda/ggml-cuda.cu
 --- ggml/src/ggml-cuda/ggml-cuda.cu	2026-11-30 15:52:06.000000000 +0000
-+++ ggml/src/ggml-cuda/ggml-cuda.cu	2026-12-03 06:31:33.262410395 +0000
++++ ggml/src/ggml-cuda/ggml-cuda.cu	2026-12-03 08:50:13.507424742 +0000
 @@ -2126,6 +2126,45 @@
      }
  }
@@ -59,10 +59,10 @@ diff -ru llama-ocu-src/ggml/src/ggml-cuda/ggml-cuda.cu llama-ocu-src-q8/ggml/src
      switch (compute_type) {
          case GGML_TYPE_F32:
              ggml_cuda_mul_mat_cublas_impl<GGML_TYPE_F32>(ctx, src0, src1, dst);
-diff -ru llama-ocu-src/ggml/src/ggml-cuda/mmq.cu llama-ocu-src-q8/ggml/src/ggml-cuda/mmq.cu
+diff -ru llama-ocu-src/ggml/src/ggml-cuda/mmq.cu llama-ocu-src-ids/ggml/src/ggml-cuda/mmq.cu
 --- ggml/src/ggml-cuda/mmq.cu	2026-11-30 15:52:06.000000000 +0000
-+++ ggml/src/ggml-cuda/mmq.cu	2026-12-03 05:24:02.795181401 +0000
-@@ -161,6 +161,53 @@
++++ ggml/src/ggml-cuda/mmq.cu	2026-12-03 09:12:05.769676080 +0000
+@@ -161,6 +161,94 @@
      return J_best;
  }
  
@@ -83,28 +83,69 @@ diff -ru llama-ocu-src/ggml/src/ggml-cuda/mmq.cu llama-ocu-src-q8/ggml/src/ggml-
 +    }
 +}
 +#endif
++// rows per expert: a histogram per block in local memory, then one global add per expert and block (E <= 1024)
 +static __global__ void ocu_moe_count(const int32_t * ids, const int si1, const int n_tokens, const int n_used, const int E, int * cnt) {
++    __shared__ int h[1024];
++    for (int e = threadIdx.x; e < E; e += blockDim.x) {
++        h[e] = 0;
++    }
++    __syncthreads();
++    const int i = blockIdx.x*blockDim.x + threadIdx.x;
++    if (i < n_tokens*n_used) {
++        const int e = ids[(i / n_used)*si1 + i % n_used];
++        if (e >= 0 && e < E) {
++            atomicAdd(&h[e], 1);
++        }
++    }
++    __syncthreads();
++    for (int e = threadIdx.x; e < E; e += blockDim.x) {
++        if (h[e] != 0) {
++            atomicAdd(&cnt[e], h[e]);
++        }
++    }
++}
++// bounds idx[0..E] and a write cursor per expert (cnt, reused): one block of 1024 threads, a scan in local memory
++static __global__ void ocu_moe_scan(int * cnt, const int E, int * idx) {
++    __shared__ int s[1024];
++    const int t = threadIdx.x;
++    const int c = t < E ? cnt[t] : 0;
++    s[t] = c;
++    __syncthreads();
++    for (int off = 1; off < 1024; off <<= 1) {
++        const int v = t >= off ? s[t - off] : 0;
++        __syncthreads();
++        s[t] += v;
++        __syncthreads();
++    }
++    if (t < E) {
++        cnt[t]     = s[t] - c;
++        idx[t + 1] = s[t];
++    }
++    if (t == 0) {
++        idx[0] = 0;
++    }
++}
++// each (token, slot) to a row of its expert: the output row (idx after the bounds) and the src1 row (rows1)
++static __global__ void ocu_moe_scatter(const int32_t * ids, const int si1, const int sis1, const int ne11, const int n_tokens,
++        const int n_used, const int E, int * cursor, int * dst_row, int * rows1) {
 +    const int i = blockIdx.x*blockDim.x + threadIdx.x;
 +    if (i >= n_tokens*n_used) {
 +        return;
 +    }
-+    const int e = ids[(i / n_used)*si1 + i % n_used];
++    const int t = i / n_used, k = i % n_used;
++    const int e = ids[t*si1 + k];
 +    if (e >= 0 && e < E) {
-+        atomicAdd(&cnt[e], 1);
++        const int pos = atomicAdd(&cursor[e], 1);
++        dst_row[pos] = t*n_used + k;
++        rows1[pos]   = t*sis1 + k % ne11;
 +    }
 +}
-+static __global__ void ocu_moe_scan(const int * cnt, const int E, int * idx) {
-+    if (blockIdx.x == 0 && threadIdx.x == 0) {
-+        int s = 0;
-+        idx[0] = 0;
-+        for (int e = 0; e < E; ++e) {
-+            s += cnt[e];
-+            idx[e + 1] = s;
-+        }
-+    }
-+}
-+static __global__ void ocu_moe_gather(const float * src1, const int32_t * ids_src1, const int64_t s11, const int K, const int lda, half * A) {
++static __global__ void ocu_moe_gather(const float * src1, const int32_t * ids_src1, const int64_t s11, const int K, const int lda, half * A,
++        const int * n_rows) {
 +    const int c = blockIdx.x;
++    if (c >= *n_rows) {
++        return;
++    }
 +    const float * x = src1 + (int64_t) ids_src1[c]*s11;
 +    for (int k = threadIdx.x; k < K; k += blockDim.x) {
 +        A[(int64_t) c*lda + k] = __float2half(x[k]);
@@ -116,7 +157,7 @@ diff -ru llama-ocu-src/ggml/src/ggml-cuda/mmq.cu llama-ocu-src-q8/ggml/src/ggml-
  void ggml_cuda_mul_mat_q(
          ggml_backend_cuda_context & ctx, const ggml_tensor * src0, const ggml_tensor * src1, const ggml_tensor * ids, ggml_tensor * dst,
          const ggml_cuda_mm_fusion_args_host * fusion) {
-@@ -324,6 +371,52 @@
+@@ -324,6 +412,51 @@
      const int ntj = (ne_get_rows + J_best - 1) / J_best + ne02;
      ggml_cuda_pool_alloc<ggml_cuda_mm_id_tile_spec> tile_spec(ctx.pool(), ntj);
  
@@ -126,13 +167,10 @@ diff -ru llama-ocu-src/ggml/src/ggml-cuda/mmq.cu llama-ocu-src-q8/ggml/src/ggml-
 +#if defined(GGML_OCU_GROUPED_IQ)
 +    ocu_iq = src0->type == GGML_TYPE_IQ2_S || src0->type == GGML_TYPE_IQ3_S;
 +#endif
-+    if ((src0->type == GGML_TYPE_Q4_K || src0->type == GGML_TYPE_Q5_K || ocu_iq) && !fusion && src1->type == GGML_TYPE_F32 && ne_get_rows >= 64 && ne00 % 256 == 0 &&
++    if ((src0->type == GGML_TYPE_Q4_K || src0->type == GGML_TYPE_Q5_K || ocu_iq) && !fusion && src1->type == GGML_TYPE_F32 && ne_get_rows >= 64 && ne00 % 256 == 0 && ne02 <= 1024 &&
 +        nb2 == ne1*nb1 && getenv("GGML_OCU_NO_GROUPED") == nullptr) {
 +        const int si1  = ids->nb[1] / ggml_element_size(ids);
 +        const int sis1 = nb12 / nb11;
-+        ggml_cuda_launch_mm_ids_helper((const int32_t *) ids->data, ids_src1.get(), ids_dst.get(), tile_spec.get(),
-+            ne02, ne12, n_expert_used, ne11, J_best, si1, sis1, /*write_inverse =*/ false, stream);
-+        CUDA_CHECK(cudaGetLastError());
 +        const int R   = (int) ne_get_rows;
 +        const int E   = (int) ne02;
 +        const int lda = (int) GGML_PAD(ne00, 64);
@@ -140,16 +178,18 @@ diff -ru llama-ocu-src/ggml/src/ggml-cuda/mmq.cu llama-ocu-src-q8/ggml/src/ggml-
 +        const int grid_words = src0->type == GGML_TYPE_IQ2_S ? 2048 : src0->type == GGML_TYPE_IQ3_S ? 512 : 0;
 +        ggml_cuda_pool_alloc<int> idx(ctx.pool(), E + 1 + R + grid_words);
 +        ggml_cuda_pool_alloc<half> A(ctx.pool(), (size_t) R*lda);
++        ggml_cuda_pool_alloc<int> rows1(ctx.pool(), R);
 +        CUDA_CHECK(cudaMemsetAsync(cnt.get(), 0, E*sizeof(int), stream));
 +        ocu_moe_count<<<(R + 255)/256, 256, 0, stream>>>((const int32_t *) ids->data, si1, (int) ne12, (int) n_expert_used, E, cnt.get());
-+        ocu_moe_scan<<<1, 1, 0, stream>>>(cnt.get(), E, idx.get());
-+        CUDA_CHECK(cudaMemcpyAsync(idx.get() + E + 1, ids_dst.get(), R*sizeof(int), cudaMemcpyDeviceToDevice, stream));
++        ocu_moe_scan<<<1, 1024, 0, stream>>>(cnt.get(), E, idx.get());
++        ocu_moe_scatter<<<(R + 255)/256, 256, 0, stream>>>((const int32_t *) ids->data, si1, sis1, (int) ne11, (int) ne12, (int) n_expert_used, E,
++            cnt.get(), idx.get() + E + 1, rows1.get());
 +#if defined(GGML_OCU_GROUPED_IQ)
 +        if (grid_words) {
 +            ocu_moe_grid<<<4, 256, 0, stream>>>((int) src0->type, idx.get() + E + 1 + R);
 +        }
 +#endif
-+        ocu_moe_gather<<<R, 256, 0, stream>>>((const float *) src1->data, ids_src1.get(), nb11/sizeof(float), (int) ne00, lda, A.get());
++        ocu_moe_gather<<<R, 256, 0, stream>>>((const float *) src1->data, rows1.get(), nb11/sizeof(float), (int) ne00, lda, A.get(), idx.get() + E);
 +        CUDA_CHECK(cudaGetLastError());
 +        cublasHandle_t h = ctx.cublas_handle();
 +        CUBLAS_CHECK(cublasSetStream(h, stream));
@@ -169,7 +209,7 @@ diff -ru llama-ocu-src/ggml/src/ggml-cuda/mmq.cu llama-ocu-src-q8/ggml/src/ggml-
      // gate/up activations are broadcast across experts (ne11 == 1): quantize each token once and
      // scatter to its slots. ids_src1 then holds the inverse map (token slot -> compact row).
      const bool dedup_bcast = ne11 == 1 && n_expert_used > 1;
-diff -ru llama-ocu-src/ggml/src/ggml-cuda/mmvq.cu llama-ocu-src-q8/ggml/src/ggml-cuda/mmvq.cu
+diff -ru llama-ocu-src/ggml/src/ggml-cuda/mmvq.cu llama-ocu-src-ids/ggml/src/ggml-cuda/mmvq.cu
 --- ggml/src/ggml-cuda/mmvq.cu	2026-11-30 15:52:06.000000000 +0000
 +++ ggml/src/ggml-cuda/mmvq.cu	2026-12-02 21:00:32.297892696 +0000
 @@ -98,11 +98,14 @@
@@ -227,9 +267,9 @@ diff -ru llama-ocu-src/ggml/src/ggml-cuda/mmvq.cu llama-ocu-src-q8/ggml/src/ggml
      if (table_id == MMVQ_PARAMETERS_GENERIC || table_id == MMVQ_PARAMETERS_GCN || table_id == MMVQ_PARAMETERS_TURING || table_id == MMVQ_PARAMETERS_GB10 || table_id == MMVQ_PARAMETERS_RDNA1) {
          switch (ncols_dst) {
              case 1:
-diff -ru llama-ocu-src/ggml/src/ggml-cuda/sleep.cu llama-ocu-src-q8/ggml/src/ggml-cuda/sleep.cu
+diff -ru llama-ocu-src/ggml/src/ggml-cuda/sleep.cu llama-ocu-src-ids/ggml/src/ggml-cuda/sleep.cu
 --- ggml/src/ggml-cuda/sleep.cu	2026-11-30 15:52:06.000000000 +0000
-+++ ggml/src/ggml-cuda/sleep.cu	2026-12-03 08:40:33.942251214 +0000
++++ ggml/src/ggml-cuda/sleep.cu	2026-12-03 08:50:13.507806270 +0000
 @@ -4,9 +4,15 @@
  
  // %globaltimer is a nanosecond wall clock, unlike clock64() it is unaffected by the SM clock and by frequency scaling
@@ -246,7 +286,7 @@ diff -ru llama-ocu-src/ggml/src/ggml-cuda/sleep.cu llama-ocu-src-q8/ggml/src/ggm
  }
  
  // a single thread is enough, the next kernel on the same stream cannot start before this one retires
-diff -ru llama-ocu-src/ggml/src/ggml-cuda/vecdotq.cuh llama-ocu-src-q8/ggml/src/ggml-cuda/vecdotq.cuh
+diff -ru llama-ocu-src/ggml/src/ggml-cuda/vecdotq.cuh llama-ocu-src-ids/ggml/src/ggml-cuda/vecdotq.cuh
 --- ggml/src/ggml-cuda/vecdotq.cuh	2026-11-30 15:52:06.000000000 +0000
 +++ ggml/src/ggml-cuda/vecdotq.cuh	2026-12-03 03:11:35.809700520 +0000
 @@ -2,6 +2,17 @@

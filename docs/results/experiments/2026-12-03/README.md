@@ -275,3 +275,23 @@ enables the extension (`tests/runtime/rt_clock.cu`). With llama.cpp's SLEEP kern
 `%globaltimer` (cycles / 4 as nanoseconds: at least the requested time for clocks up to 4 GHz; in
 `llama-opengpu-intel.patch`, now the full diff: mmvq.cu, vecdotq.cuh, mmq.cu, ggml-cuda.cu, sleep.cu), SLEEP passes
 3/3: every llama.cpp operator with tests runs on OpenGPU.
+
+## Exp 20-21 (same day): the MoE row sort; Q6_K experts
+
+Before each grouped product llama.cpp's `mm_ids_helper` sorted the (token, expert)
+pairs (63 us a call, 114 calls in a pp512 pass of Qwen3.6-35B-A3B) and a global-atomic
+count gave the per-expert bounds (25 us). `mk_q4k_moe_llama.py` now does it with three
+small kernels: a per-block histogram in local memory, a scan in one 1024-thread
+work-group (a single-thread scan took 33 us), and a scatter by atomic cursors (21 us).
+Rows of one expert may come in any order: each output row is computed on its own, so the
+results do not change (MUL_MAT_ID 1097/1097).
+
+| pp512 (FA off) | before | now | SYCL |
+|---|---|---|---|
+| Qwen3.6 UD-Q4_K_XL | 3052 | **3187** | 3189 (1.00x) |
+| Qwen3.6 UD-IQ3_S | 2652 | **2685-2730** | 2394 (1.12-1.14x) |
+| Inkling-2-Mini | 987 | 985 | 414 |
+
+A grouped kernel for the few Q6_K expert matrices (`q6k_grouped_rejected.patch`, the
+byte-load IQ kernel with a Q6_K branch) was correct but twice as slow as llama.cpp's MMQ
+(2742 vs 1317 us; 210-byte blocks are only 2-byte aligned): not used.
