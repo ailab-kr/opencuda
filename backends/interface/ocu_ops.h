@@ -111,7 +111,9 @@ typedef enum ocu_op {
                             expert then each row's output row, C F32 [*,N]:
                             C[idx[E+1+r], n] = sum_k A[r,k] dequant(W[e])[n,k] for r in
                             [idx[e], idx[e+1]); for IQ2_S / IQ3_S idx continues with the codebook
-                            (1024 x 8 / 512 x 4 bytes) */
+                            (1024 x 8 / 512 x 4 bytes).
+                            Dense q8 form (backend extension, three tensors): A f16 [M,K], W
+                            OCU_DT_Q8_B32 [N,K] (stride[0] in blocks), C F32 [M,N] (overwritten) */
 } ocu_op;
 
 #define OCU_OP_COUNT 8u /* op values are below this */

@@ -2510,3 +2510,40 @@ extern "C" cublasStatus_t ocublasGemmGroupedIQ3S(cublasHandle_t h, int E, int R,
 {
     return grouped_qk(h, OCU_DT_IQ3_S, E, R, N, K, A, lda, W, w_expert_stride, idx, C, c_rows, ldc);
 }
+
+/* ---- OpenGPU extension: dense GEMM with q8 (GGML q8_0) weights ---- */
+extern "C" cublasStatus_t ocublasGemmQ8(cublasHandle_t h, int M, int N, int K, const void *A, int lda, const void *W,
+                                        long long ldw, float *C, int ldc)
+{
+    if (h == nullptr) return CUBLAS_STATUS_NOT_INITIALIZED;
+    if (M <= 0 || N <= 0 || K <= 0 || lda < K || ldc < N || A == nullptr || W == nullptr || C == nullptr)
+        return CUBLAS_STATUS_INVALID_VALUE;
+    if (K % 32 != 0 || ldw < K / 32) return K % 32 != 0 ? CUBLAS_STATUS_NOT_SUPPORTED : CUBLAS_STATUS_INVALID_VALUE;
+    const ocu_backend *b = ocu_rt_backend();
+    const ocu_op_table *t = b != nullptr ? ocu_ops_of(b) : nullptr;
+    ocu_device *dev = ocu_rt_device();
+    if (t == nullptr || dev == nullptr) return CUBLAS_STATUS_NOT_SUPPORTED;
+    ocu_op_desc d;
+    memset(&d, 0, sizeof d);
+    d.struct_size = sizeof d;
+    d.op = OCU_OP_QMATMUL;
+    d.num_tensors = 3;
+    d.p.gemm.alpha = 1.0f;
+    ocu_tensor_desc &a = d.tensors[0], &w = d.tensors[1], &c = d.tensors[2];
+    a.dtype = OCU_DT_F16; a.rank = 2; a.shape[0] = M; a.shape[1] = K; a.stride[0] = lda; a.stride[1] = 1;
+    w.dtype = OCU_DT_Q8_B32; w.rank = 2; w.shape[0] = N; w.shape[1] = K; w.stride[0] = ldw; w.stride[1] = 1;
+    c.dtype = OCU_DT_F32; c.rank = 2; c.shape[0] = M; c.shape[1] = N; c.stride[0] = ldc; c.stride[1] = 1;
+    std::lock_guard<std::mutex> guard(h->plans_lock);
+    op_submission s;
+    s.t = t;
+    s.n = 3;
+    s.plan = op_plan_for(h, t, dev, d);
+    if (s.plan == nullptr) return CUBLAS_STATUS_NOT_SUPPORTED;
+    s.ts[0].data = const_cast<void *>(A); s.ts[0].desc = a;
+    s.ts[1].data = const_cast<void *>(W); s.ts[1].desc = w;
+    s.ts[2].data = C;                     s.ts[2].desc = c;
+    ocu_status st = OCU_ERR_NOT_SUPPORTED;
+    cudaError_t e = ocu_rt_submit(h->stream, op_execute, &s, &st);
+    if (e != cudaSuccess) return from_cuda(e);
+    return st == OCU_OK ? CUBLAS_STATUS_SUCCESS : CUBLAS_STATUS_NOT_SUPPORTED;
+}
