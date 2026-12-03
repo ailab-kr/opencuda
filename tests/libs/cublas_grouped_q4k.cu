@@ -1,5 +1,5 @@
-// ocublasGemmGroupedQ4K (OpenGPU extension): grouped mixture-of-experts product with GGML Q4_K weights,
-// against a double reference that dequantises the Q4_K blocks exactly as GGML does.
+// ocublasGemmGroupedQ4K / ocublasGemmGroupedQ5K (OpenGPU extensions): grouped mixture-of-experts product with GGML
+// Q4_K / Q5_K weights, against a double reference that dequantises the blocks exactly as GGML does.
 // Shapes with empty experts, an expert with one row, row counts that are not multiples of 8 or 32, N not a
 // multiple of the column block, output rows in a scrambled order with some outside C (skipped), and lda > K.
 // Where the backend has no such product (the CPU path), the call must return CUBLAS_STATUS_NOT_SUPPORTED: SKIP.
@@ -26,34 +26,37 @@ static void scale_min(int j, const uint8_t *q, int *d, int *m)
     if (j < 4) { *d = q[j] & 63; *m = q[j + 4] & 63; }
     else { *d = (q[j + 4] & 0xF) | ((q[j - 4] >> 6) << 4); *m = (q[j + 4] >> 4) | ((q[j] >> 6) << 4); }
 }
-static void dequant_row(const uint8_t *row, int K, std::vector<double> &out)
+static void dequant_row(const uint8_t *row, int K, int qt, std::vector<double> &out)
 {
+    const int bs = qt == 5 ? 176 : 144, qs_off = qt == 5 ? 48 : 16;
     out.assign(K, 0.0);
     for (int b = 0; b < K / 256; ++b) {
-        const uint8_t *blk = row + (size_t)b * 144;
+        const uint8_t *blk = row + (size_t)b * bs;
         uint16_t du, mu; std::memcpy(&du, blk, 2); std::memcpy(&mu, blk + 2, 2);
         const double d = h2f(du), dmin = h2f(mu);
         for (int j = 0; j < 8; ++j) {
             int sc, m; scale_min(j, blk + 4, &sc, &m);
             for (int l = 0; l < 32; ++l) {
-                const int q = (blk[16 + 32 * (j / 2) + l] >> (4 * (j & 1))) & 15;
+                int q = (blk[qs_off + 32 * (j / 2) + l] >> (4 * (j & 1))) & 15;
+                if (qt == 5) q |= ((blk[16 + l] >> j) & 1) << 4;   // qh: bit j of byte l (GGML: u1/u2 shift by 2 per pair)
                 out[b * 256 + 32 * j + l] = d * sc * q - dmin * m;
             }
         }
     }
 }
 
-static int run(cublasHandle_t h, int E, int N, int K, const std::vector<int> &rows_per_expert, int lda, int c_rows, bool &skipped)
+static int run(cublasHandle_t h, int qt, int E, int N, int K, const std::vector<int> &rows_per_expert, int lda, int c_rows, bool &skipped)
 {
+    const int bs = qt == 5 ? 176 : 144;
     int R = 0;
     for (int c : rows_per_expert) R += c;
-    const long long wexp = (long long)N * (K / 256) * 144 + 144 * 3;   // a gap between experts
+    const long long wexp = (long long)N * (K / 256) * bs + bs * 3;   // a gap between experts
     std::vector<uint8_t> W((size_t)wexp * E);
     for (auto &v : W) v = (uint8_t)rnd();
     for (int e = 0; e < E; ++e)
         for (int n = 0; n < N; ++n)
             for (int b = 0; b < K / 256; ++b) {
-                uint8_t *blk = &W[(size_t)e * wexp + ((size_t)n * (K / 256) + b) * 144];
+                uint8_t *blk = &W[(size_t)e * wexp + ((size_t)n * (K / 256) + b) * bs];
                 const uint16_t d = f2h(0.002f + (rnd() % 1000) * 2e-5f), dm = f2h((rnd() % 1000) * 2e-5f);
                 std::memcpy(blk, &d, 2); std::memcpy(blk + 2, &dm, 2);
             }
@@ -77,13 +80,14 @@ static int run(cublasHandle_t h, int E, int N, int K, const std::vector<int> &ro
     cudaMemcpy(dW, W.data(), W.size(), cudaMemcpyHostToDevice);
     cudaMemcpy(dI, idx.data(), idx.size() * 4, cudaMemcpyHostToDevice);
     cudaMemcpy(dC, C.data(), C.size() * 4, cudaMemcpyHostToDevice);
-    const cublasStatus_t st = ocublasGemmGroupedQ4K(h, E, R, N, K, dA, lda, dW, wexp, dI, dC, c_rows, ldc);
+    const cublasStatus_t st = qt == 5 ? ocublasGemmGroupedQ5K(h, E, R, N, K, dA, lda, dW, wexp, dI, dC, c_rows, ldc)
+                                      : ocublasGemmGroupedQ4K(h, E, R, N, K, dA, lda, dW, wexp, dI, dC, c_rows, ldc);
     cudaDeviceSynchronize();
     int bad = 0;
     if (st == CUBLAS_STATUS_NOT_SUPPORTED) {
         skipped = true;
     } else if (st != CUBLAS_STATUS_SUCCESS) {
-        std::printf("FAIL: E%d N%d K%d status %d\n", E, N, K, (int)st);
+        std::printf("FAIL: Q%d_K E%d N%d K%d status %d\n", qt, E, N, K, (int)st);
         bad = 1;
     } else {
         cudaMemcpy(C.data(), dC, C.size() * 4, cudaMemcpyDeviceToHost);
@@ -92,7 +96,7 @@ static int run(cublasHandle_t h, int E, int N, int K, const std::vector<int> &ro
         double worst = 0;
         for (int e = 0; e < E; ++e)
             for (int n = 0; n < N; ++n) {
-                dequant_row(&W[(size_t)e * wexp + (size_t)n * (K / 256) * 144], K, wrow);
+                dequant_row(&W[(size_t)e * wexp + (size_t)n * (K / 256) * bs], K, qt, wrow);
                 for (int r = idx[e]; r < idx[e + 1]; ++r) {
                     const int dr = idx[E + 1 + r];
                     if (dr < 0 || dr >= c_rows) continue;
@@ -109,7 +113,7 @@ static int run(cublasHandle_t h, int E, int N, int K, const std::vector<int> &ro
             for (int n = 0; n < ldc; ++n)
                 if ((!written[dr] || n >= N) && C[(size_t)dr * ldc + n] != -7.0f && bad++ < 10)
                     std::printf("FAIL: E%d N%d K%d wrote C[%d][%d] it should not\n", E, N, K, dr, n);
-        std::printf("E%d R%d N%d K%d lda %d: worst error / sum|terms| %.2e %s\n", E, R, N, K, lda, worst, bad ? "FAIL" : "ok");
+        std::printf("Q%d_K E%d R%d N%d K%d lda %d: worst error / sum|terms| %.2e %s\n", qt, E, R, N, K, lda, worst, bad ? "FAIL" : "ok");
     }
     cudaFree(dA); cudaFree(dW); cudaFree(dI); cudaFree(dC);
     return bad;
@@ -121,9 +125,12 @@ int main()
     if (cublasCreate(&h) != CUBLAS_STATUS_SUCCESS) { std::printf("FAIL: cublasCreate\n"); return 1; }
     bool skipped = false;
     int bad = 0;
-    bad += run(h, 4, 160, 512, {5, 0, 1, 40}, 512, 50, skipped);           // empty expert, 1 row, > 32 rows
-    bad += run(h, 8, 96, 256, {3, 9, 0, 0, 17, 8, 33, 2}, 264, 80, skipped); // lda > K, N not a multiple of 128
-    bad += run(h, 2, 256, 1024, {64, 7}, 1024, 75, skipped);
+    for (int qt : {4, 5}) {
+        bad += run(h, qt, 4, 160, 512, {5, 0, 1, 40}, 512, 50, skipped);           // empty expert, 1 row, > 32 rows
+        bad += run(h, qt, 8, 96, 256, {3, 9, 0, 0, 17, 8, 33, 2}, 264, 80, skipped); // lda > K, N not a multiple of 128
+        bad += run(h, qt, 2, 256, 1024, {64, 7}, 1024, 75, skipped);
+        bad += run(h, qt, 3, 64, 256, {300, 2, 0}, 256, 310, skipped);            // > 8 x 32 rows: several chunks per work-group
+    }
     if (skipped) { std::printf("SKIP: no grouped Q4_K product on this backend (CUBLAS_STATUS_NOT_SUPPORTED)\n"); return bad ? 1 : 0; }
     std::printf("%s\n", bad ? "FAIL" : "PASS");
     return bad ? 1 : 0;

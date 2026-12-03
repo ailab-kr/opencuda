@@ -38,6 +38,12 @@ cublasStatus_t ocublasGemmNF4(cublasHandle_t handle, int M, int N, int K, const 
 cublasStatus_t ocublasGemmGroupedQ4K(cublasHandle_t handle, int E, int R, int N, int K, const void *A, int lda,
                                      const void *W, long long w_expert_stride, const int *idx, float *C,
                                      int c_rows, int ldc);
+/* The same with GGML Q5_K weights (176-byte blocks: d, dmin, 12 bytes of scales and mins, 32 bytes of
+   fifth bits, 128 bytes of low 4 bits; GGML's block_q5_K). */
+#define OCU_CUBLAS_HAVE_GROUPED_Q5K_GEMM 1
+cublasStatus_t ocublasGemmGroupedQ5K(cublasHandle_t handle, int E, int R, int N, int K, const void *A, int lda,
+                                     const void *W, long long w_expert_stride, const int *idx, float *C,
+                                     int c_rows, int ldc);
 #ifdef __cplusplus
 }
 #endif
