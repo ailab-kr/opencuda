@@ -62,8 +62,8 @@ diff -ru llama-ocu-src/ggml/src/ggml-cuda/fattn.cu llama-ocu-src-fa/ggml/src/ggm
              GGML_ABORT("fatal error");
 diff -ru llama-ocu-src/ggml/src/ggml-cuda/ggml-cuda.cu llama-ocu-src-fa/ggml/src/ggml-cuda/ggml-cuda.cu
 --- ggml/src/ggml-cuda/ggml-cuda.cu	2026-11-30 15:52:06.000000000 +0000
-+++ ggml/src/ggml-cuda/ggml-cuda.cu	2026-12-03 08:50:13.507424742 +0000
-@@ -2126,6 +2126,45 @@
++++ ggml/src/ggml-cuda/ggml-cuda.cu	2026-12-03 11:20:42.014795612 +0000
+@@ -2126,6 +2126,49 @@
      }
  }
  
@@ -81,6 +81,10 @@ diff -ru llama-ocu-src/ggml/src/ggml-cuda/ggml-cuda.cu llama-ocu-src-fa/ggml/src
 +        case GGML_TYPE_Q6_K:   qt = OCUBLAS_QUANT_Q6_K;   break;
 +        case GGML_TYPE_IQ4_XS: qt = OCUBLAS_QUANT_IQ4_XS; break;
 +        case GGML_TYPE_IQ4_NL: qt = OCUBLAS_QUANT_IQ4_NL; break;
++        case GGML_TYPE_Q4_0:   qt = OCUBLAS_QUANT_Q4_0;   break;
++        case GGML_TYPE_Q4_1:   qt = OCUBLAS_QUANT_Q4_1;   break;
++        case GGML_TYPE_Q5_0:   qt = OCUBLAS_QUANT_Q5_0;   break;
++        case GGML_TYPE_Q5_1:   qt = OCUBLAS_QUANT_Q5_1;   break;
 +        default: break;
 +    }
 +    if (qt < 0 || src0->ne[0] % ggml_blck_size(src0->type) != 0 || src1->type != GGML_TYPE_F32 || dst->type != GGML_TYPE_F32 ||
@@ -109,7 +113,7 @@ diff -ru llama-ocu-src/ggml/src/ggml-cuda/ggml-cuda.cu llama-ocu-src-fa/ggml/src
  static void ggml_cuda_mul_mat_cublas(ggml_backend_cuda_context & ctx, const ggml_tensor * src0, const ggml_tensor * src1, ggml_tensor * dst) {
      const int cc = ggml_cuda_info().devices[ctx.device].cc;
      const ggml_prec prec = ggml_prec_get_acc(dst);
-@@ -2195,6 +2234,11 @@
+@@ -2195,6 +2238,11 @@
          }
      }
  

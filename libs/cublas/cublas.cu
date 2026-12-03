@@ -2512,7 +2512,8 @@ extern "C" cublasStatus_t ocublasGemmGroupedIQ3S(cublasHandle_t h, int E, int R,
     return grouped_qk(h, OCU_DT_IQ3_S, E, R, N, K, A, lda, W, w_expert_stride, idx, C, c_rows, ldc);
 }
 
-/* ---- OpenGPU extension: dense GEMM with GGML quantised weights (q8_0, Q4_K, Q5_K, Q6_K, IQ4_XS, IQ4_NL) ---- */
+/* ---- OpenGPU extension: dense GEMM with GGML quantised weights (q8_0, q4_0, q4_1, q5_0, q5_1, Q4_K, Q5_K, Q6_K, IQ4_XS,
+   IQ4_NL) ---- */
 extern "C" cublasStatus_t ocublasGemmQuant(cublasHandle_t h, ocublasQuantType type, int M, int N, int K, const void *A, int lda,
                                            const void *W, long long ldw, float *C, int ldc)
 {
@@ -2524,6 +2525,10 @@ extern "C" cublasStatus_t ocublasGemmQuant(cublasHandle_t h, ocublasQuantType ty
     case OCUBLAS_QUANT_Q6_K: wdt = OCU_DT_Q6_K; break;
     case OCUBLAS_QUANT_IQ4_XS: wdt = OCU_DT_IQ4_XS; break;
     case OCUBLAS_QUANT_IQ4_NL: wdt = OCU_DT_IQ4_NL; break;
+    case OCUBLAS_QUANT_Q4_0: wdt = OCU_DT_Q4_B32; break;
+    case OCUBLAS_QUANT_Q4_1: wdt = OCU_DT_Q4_1; break;
+    case OCUBLAS_QUANT_Q5_0: wdt = OCU_DT_Q5_0; break;
+    case OCUBLAS_QUANT_Q5_1: wdt = OCU_DT_Q5_1; break;
     default: return CUBLAS_STATUS_INVALID_VALUE;
     }
     const int bv = (int)ocu_dtype_block(wdt);

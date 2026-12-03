@@ -177,6 +177,7 @@ int main()
         bad += run(h, qt, 2, 256, 1024, {64, 7}, 1024, 75, skipped);
         bad += run(h, qt, 3, 64, 256, {300, 2, 0}, 256, 310, skipped);            // > 8 x 32 rows: several chunks per work-group
     }
+    cublasDestroy(h);
     if (skipped) { std::printf("SKIP: no grouped quantised product on this backend (CUBLAS_STATUS_NOT_SUPPORTED)\n"); return bad ? 1 : 0; }
     std::printf("%s\n", bad ? "FAIL" : "PASS");
     return bad ? 1 : 0;

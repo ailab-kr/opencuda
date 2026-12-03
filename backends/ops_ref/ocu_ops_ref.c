@@ -84,7 +84,7 @@ static int dtype_known(ocu_dtype dt)
     case OCU_DT_I32: case OCU_DT_Q8_B32: case OCU_DT_Q4_B32:
         return 1;
     case OCU_DT_Q4_K: case OCU_DT_Q5_K: case OCU_DT_IQ2_S: case OCU_DT_IQ3_S: case OCU_DT_Q6_K: case OCU_DT_IQ4_XS:
-    case OCU_DT_IQ4_NL: /* backend extensions (grouped QMATMUL), not reference operators */
+    case OCU_DT_IQ4_NL: case OCU_DT_Q4_1: case OCU_DT_Q5_0: case OCU_DT_Q5_1: /* backend extensions (grouped QMATMUL), not reference operators */
     case OCU_DT_NONE:
         return 0;
     }

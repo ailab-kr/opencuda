@@ -48,7 +48,10 @@ typedef enum ocu_dtype {
                                 16 int8 scales, binary16 d */
     OCU_DT_IQ4_XS = 0x108, /* 256 values: GGML's IQ4_XS block (136 B): d, 6-bit sub-block scales, 4-bit indices
                                 into GGML's 16-value non-linear table */
-    OCU_DT_IQ4_NL = 0x109  /* 32 values: GGML's IQ4_NL block (18 B): d, 4-bit indices into the same table */
+    OCU_DT_IQ4_NL = 0x109, /* 32 values: GGML's IQ4_NL block (18 B): d, 4-bit indices into the same table */
+    OCU_DT_Q4_1   = 0x10A, /* 32 values: GGML's Q4_1 block (20 B): binary16 d and m, 16 B of 4-bit q: q d + m */
+    OCU_DT_Q5_0   = 0x10B, /* 32 values: GGML's Q5_0 block (22 B): d, 32 fifth bits, 16 B of low 4 bits: (q - 16) d */
+    OCU_DT_Q5_1   = 0x10C  /* 32 values: GGML's Q5_1 block (24 B): d, m, 32 fifth bits, 16 B of low 4 bits: q d + m */
 } ocu_dtype;
 
 static inline int ocu_dtype_is_blocked(ocu_dtype dt) { return (int)dt >= 0x100; }
@@ -71,6 +74,9 @@ static inline size_t ocu_dtype_size(ocu_dtype dt)
     case OCU_DT_Q6_K:   return 210;
     case OCU_DT_IQ4_XS: return 136;
     case OCU_DT_IQ4_NL: return 18;
+    case OCU_DT_Q4_1:   return 20;
+    case OCU_DT_Q5_0:   return 22;
+    case OCU_DT_Q5_1:   return 24;
     case OCU_DT_NONE:   return 0;
     }
     return 0;
@@ -82,7 +88,7 @@ static inline uint32_t ocu_dtype_block(ocu_dtype dt)
     if (dt == OCU_DT_Q4_K || dt == OCU_DT_Q5_K || dt == OCU_DT_IQ2_S || dt == OCU_DT_IQ3_S || dt == OCU_DT_Q6_K ||
         dt == OCU_DT_IQ4_XS)
         return 256;
-    if (dt == OCU_DT_IQ4_NL) return 32;
+    if (dt == OCU_DT_IQ4_NL || dt == OCU_DT_Q4_1 || dt == OCU_DT_Q5_0 || dt == OCU_DT_Q5_1) return 32;
     if (dt == OCU_DT_Q8_B32 || dt == OCU_DT_Q4_B32) return 32;
     return ocu_dtype_size(dt) ? 1u : 0u;
 }
@@ -124,7 +130,8 @@ typedef enum ocu_op {
                             [idx[e], idx[e+1]); for IQ2_S / IQ3_S idx continues with the codebook
                             (1024 x 8 / 512 x 4 bytes).
                             Dense quantised form (backend extension, three tensors): A f16 [M,K], W
-                            OCU_DT_Q8_B32, Q4_K, Q5_K, Q6_K, IQ4_XS or IQ4_NL [N,K] (stride[0] in blocks),
+                            OCU_DT_Q8_B32, Q4_B32 (GGML q4_0: (q - 8) d, low nibbles first), Q4_1, Q5_0, Q5_1,
+                            Q4_K, Q5_K, Q6_K, IQ4_XS or IQ4_NL [N,K] (stride[0] in blocks),
                             C F32 [M,N] (overwritten) */,
     OCU_OP_ATTENTION = 8 /* Q, K, V, [mask,] O (backend extension): O[q,h,:] = softmax(scale Q[h,q,:] . K[hk,:,:]^T
                             + mask[q,:]) . V[hk,:,:], hk = h / (H / Hkv). Q f16 [H,nq,D] (rows dense),
@@ -264,6 +271,9 @@ static inline const char *ocu_dtype_name(ocu_dtype dt)
     case OCU_DT_Q6_K:   return "q6_k";
     case OCU_DT_IQ4_XS: return "iq4_xs";
     case OCU_DT_IQ4_NL: return "iq4_nl";
+    case OCU_DT_Q4_1:   return "q4_1";
+    case OCU_DT_Q5_0:   return "q5_0";
+    case OCU_DT_Q5_1:   return "q5_1";
     }
     return "unknown";
 }

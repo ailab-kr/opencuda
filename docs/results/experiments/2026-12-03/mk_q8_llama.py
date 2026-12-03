@@ -1,4 +1,4 @@
-"""llama.cpp ggml-cuda.cu (OpenGPU only): a quantised weight (q8_0, Q4_K, Q5_K, Q6_K, IQ4_XS, IQ4_NL) times a batch of activations by OpenGPU's ocublasGemmQuant
+""llama.cpp ggml-cuda.cu (OpenGPU only): a quantised weight (q8_0, q4_0, q4_1, q5_0, q5_1, Q4_K, Q5_K, Q6_K, IQ4_XS, IQ4_NL) times a batch of activations by OpenGPU's ocublasGemmQuant
 (dequantisation inside the XMX GEMM) instead of dequantising the whole weight to f16 and calling cublasGemmEx.
 Any refusal (CUBLAS_STATUS_NOT_SUPPORTED) falls back to the cuBLAS path. GGML_OCU_NO_Q8GEMM=1 turns it off."""
 import sys
@@ -21,6 +21,10 @@ static bool ggml_cuda_mul_mat_ocu_q8(ggml_backend_cuda_context & ctx, const ggml
         case GGML_TYPE_Q6_K:   qt = OCUBLAS_QUANT_Q6_K;   break;
         case GGML_TYPE_IQ4_XS: qt = OCUBLAS_QUANT_IQ4_XS; break;
         case GGML_TYPE_IQ4_NL: qt = OCUBLAS_QUANT_IQ4_NL; break;
+        case GGML_TYPE_Q4_0:   qt = OCUBLAS_QUANT_Q4_0;   break;
+        case GGML_TYPE_Q4_1:   qt = OCUBLAS_QUANT_Q4_1;   break;
+        case GGML_TYPE_Q5_0:   qt = OCUBLAS_QUANT_Q5_0;   break;
+        case GGML_TYPE_Q5_1:   qt = OCUBLAS_QUANT_Q5_1;   break;
         default: break;
     }
     if (qt < 0 || src0->ne[0] % ggml_blck_size(src0->type) != 0 || src1->type != GGML_TYPE_F32 || dst->type != GGML_TYPE_F32 ||

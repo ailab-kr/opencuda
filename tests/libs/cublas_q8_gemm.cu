@@ -21,9 +21,29 @@ static float h2f(uint16_t u) { return __half2float(__ushort_as_half(u)); }
 static uint16_t f2h(float f) { return __half_as_ushort(__float2half(f)); }
 
 static const int8_t kv4[16] = {-127, -104, -83, -65, -49, -35, -22, -10, 1, 13, 25, 38, 53, 69, 89, 113};
-static int bsize(ocublasQuantType t) { return t == OCUBLAS_QUANT_Q8_0 ? 34 : t == OCUBLAS_QUANT_Q4_K ? 144 : t == OCUBLAS_QUANT_Q5_K ? 176 : t == OCUBLAS_QUANT_Q6_K ? 210 : t == OCUBLAS_QUANT_IQ4_XS ? 136 : 18; }
-static int bvals(ocublasQuantType t) { return t == OCUBLAS_QUANT_Q8_0 || t == OCUBLAS_QUANT_IQ4_NL ? 32 : 256; }
-static const char *tname(ocublasQuantType t) { static const char *n[] = {"q8_0", "q4_K", "q5_K", "q6_K", "iq4_xs", "iq4_nl"}; return n[t]; }
+static int bsize(ocublasQuantType t)
+{
+    switch (t) {
+    case OCUBLAS_QUANT_Q8_0: return 34;
+    case OCUBLAS_QUANT_Q4_K: return 144;
+    case OCUBLAS_QUANT_Q5_K: return 176;
+    case OCUBLAS_QUANT_Q6_K: return 210;
+    case OCUBLAS_QUANT_IQ4_XS: return 136;
+    case OCUBLAS_QUANT_Q4_1: return 20;
+    case OCUBLAS_QUANT_Q5_0: return 22;
+    case OCUBLAS_QUANT_Q5_1: return 24;
+    default: return 18;   /* IQ4_NL, q4_0 */
+    }
+}
+static int bvals(ocublasQuantType t)
+{
+    return t == OCUBLAS_QUANT_Q4_K || t == OCUBLAS_QUANT_Q5_K || t == OCUBLAS_QUANT_Q6_K || t == OCUBLAS_QUANT_IQ4_XS ? 256 : 32;
+}
+static const char *tname(ocublasQuantType t)
+{
+    static const char *n[] = {"q8_0", "q4_K", "q5_K", "q6_K", "iq4_xs", "iq4_nl", "q4_0", "q4_1", "q5_0", "q5_1"};
+    return n[t];
+}
 // value i (< bvals) of block b
 static double deq(ocublasQuantType t, const uint8_t *b, int i)
 {
@@ -32,6 +52,18 @@ static double deq(ocublasQuantType t, const uint8_t *b, int i)
     switch (t) {
     case OCUBLAS_QUANT_Q8_0: return d * (int8_t)b[2 + i];
     case OCUBLAS_QUANT_IQ4_NL: return d * kv4[(b[2 + i % 16] >> (i < 16 ? 0 : 4)) & 15];
+    case OCUBLAS_QUANT_Q4_0: case OCUBLAS_QUANT_Q4_1: case OCUBLAS_QUANT_Q5_0: case OCUBLAS_QUANT_Q5_1: {   // GGML dequantize_row_q4_0 ...
+        const int qs_off = t == OCUBLAS_QUANT_Q4_0 ? 2 : t == OCUBLAS_QUANT_Q4_1 ? 4 : t == OCUBLAS_QUANT_Q5_0 ? 6 : 8;
+        int q = (b[qs_off + i % 16] >> (i < 16 ? 0 : 4)) & 15;
+        if (t == OCUBLAS_QUANT_Q5_0 || t == OCUBLAS_QUANT_Q5_1) {
+            uint32_t qh; std::memcpy(&qh, b + (t == OCUBLAS_QUANT_Q5_0 ? 2 : 4), 4);
+            q |= ((qh >> i) & 1) << 4;
+        }
+        if (t == OCUBLAS_QUANT_Q4_0) return d * (q - 8);
+        if (t == OCUBLAS_QUANT_Q5_0) return d * (q - 16);
+        uint16_t mu; std::memcpy(&mu, b + 2, 2);
+        return d * q + h2f(mu);
+    }
     case OCUBLAS_QUANT_Q4_K: case OCUBLAS_QUANT_Q5_K: {   // GGML dequantize_row_q4_K / q5_K, get_scale_min_k4
         uint16_t mu; std::memcpy(&mu, b + 2, 2);
         const int j = i / 32, l = i % 32;
@@ -69,7 +101,8 @@ static int run(cublasHandle_t h, ocublasQuantType qt, int M, int N, int K, int l
             uint8_t *blk = &W[((size_t)n * ldw + b) * bs];
             const uint16_t d = f2h(0.001f + (rnd() % 1000) * 1e-5f), dm = f2h((rnd() % 1000) * 1e-5f);
             std::memcpy(qt == OCUBLAS_QUANT_Q6_K ? blk + 208 : blk, &d, 2);
-            if (qt == OCUBLAS_QUANT_Q4_K || qt == OCUBLAS_QUANT_Q5_K) std::memcpy(blk + 2, &dm, 2);
+            if (qt == OCUBLAS_QUANT_Q4_K || qt == OCUBLAS_QUANT_Q5_K || qt == OCUBLAS_QUANT_Q4_1 || qt == OCUBLAS_QUANT_Q5_1)
+                std::memcpy(blk + 2, &dm, 2);
         }
     std::vector<uint16_t> A((size_t)M * lda, 0);
     for (int m = 0; m < M; ++m)
@@ -118,7 +151,7 @@ int main()
     if (cublasCreate(&h) != CUBLAS_STATUS_SUCCESS) { std::printf("FAIL: cublasCreate\n"); return 1; }
     bool skipped = false;
     int bad = 0;
-    for (int q = 0; q < 6; ++q) {
+    for (int q = 0; q < 10; ++q) {
         const ocublasQuantType qt = (ocublasQuantType)q;
         const int bv = bvals(qt);
         bad += run(h, qt, 512, 200, 256, 256, 200, 256 / bv, skipped);         // N not a multiple of 64
@@ -127,6 +160,7 @@ int main()
         bad += run(h, qt, 1, 130, 512, 512, 130, 512 / bv, skipped);           // one row
         bad += run(h, qt, 300, 130, 4352, 4352, 130, 4352 / bv, skipped);      // few work-groups, long K: split-K, short last slice
     }
+    cublasDestroy(h);
     if (skipped) { std::printf("SKIP: no quantised GEMM on this backend (CUBLAS_STATUS_NOT_SUPPORTED)\n"); return bad ? 1 : 0; }
     std::printf("%s\n", bad ? "FAIL" : "PASS");
     return bad ? 1 : 0;
