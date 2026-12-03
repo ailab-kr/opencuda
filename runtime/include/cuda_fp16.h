@@ -119,6 +119,28 @@ OCU_F16 inline std::uint16_t from_double(double v, round mode)
 /* Exact value of binary16 bits as float, from the bit pattern. */
 OCU_F16 inline float to_float(std::uint16_t h)
 {
+/* OCU_F16_TOFLOAT (device code, opt-in, -D at build time):
+     1 = the device's own conversion everywhere. 15-19 % faster K-quant mat-vec on Arc Pro B70,
+         but IGC 2.41 still compiles some of llama.cpp's q2_K/q3_K/q5_K/q6_K kernels wrongly
+         with it (2026-12-03: MUL_MAT 56 and MUL_MAT_ID 6 failures). Experiments only.
+     2 = loop-free, branch-free integer form: exact (all 65536 patterns, rt_half_convert),
+         llama.cpp's tests all pass, about as fast as the default.
+   For speed where it is known to be right, __ocu_half2float_native() below converts one
+   value with the device's instruction. */
+#if defined(OCU_F16_NATIVE) && defined(OCU_F16_TOFLOAT) && OCU_F16_TOFLOAT == 1
+    return (float)__builtin_bit_cast(_Float16, h);    /* the device's own conversion */
+#elif defined(OCU_F16_NATIVE) && defined(OCU_F16_TOFLOAT) && OCU_F16_TOFLOAT == 2
+    /* No loop and no branch (selects only), integer and float operations only, no binary16
+       type: normal halves by moving the bits and adding the exponent bias difference (112),
+       subnormal halves as mantissa x 2^-24 (exact), Inf/NaN with the all-ones exponent. */
+    const std::uint32_t o = static_cast<std::uint32_t>(h & 0x7fffu) << 13;
+    const std::uint32_t sgn = static_cast<std::uint32_t>(h & 0x8000u) << 16;
+    const std::uint32_t e5 = (h >> 10) & 0x1fu;
+    const std::uint32_t nrm = o + (112u << 23);
+    const std::uint32_t sub = __builtin_bit_cast(std::uint32_t, static_cast<float>(h & 0x3ffu) * 5.9604644775390625e-8f);
+    const std::uint32_t mag = e5 == 0x1fu ? (0x7f800000u | (o & 0x7fffffu)) : e5 == 0 ? sub : nrm;
+    return __builtin_bit_cast(float, mag | sgn);
+#else
     std::uint32_t sign = static_cast<std::uint32_t>(h & 0x8000u) << 16;
     std::uint32_t exp = (h >> 10) & 0x1fu;
     std::uint32_t man = h & 0x3ffu;
@@ -140,6 +162,7 @@ OCU_F16 inline float to_float(std::uint16_t h)
         bits = sign | ((exp + 112u) << 23) | (man << 13);
     }
     return __builtin_bit_cast(float, bits);
+#endif
 }
 
 enum class to_int { trunc, nearest, floor, ceil };
@@ -208,6 +231,20 @@ OCU_F16_FN short __half_as_short(__half h)
     return __builtin_bit_cast(short, h.__x);
 }
 OCU_F16_FN float __half2float(__half h) { return ocu_fp16::to_float(h.__x); }
+/* OpenGPU extension (not CUDA): half -> float with the device's own conversion instruction
+   on the SPIR-V path (one instruction on Intel Xe, against a dozen integer operations with
+   branches for __half2float), the exact integer form elsewhere (host, other targets). For
+   hot loops whose kernels are tested with it: IGC 2.41 miscompiles some kernels that use
+   the native conversion in many places (see OCU_F16_TOFLOAT above). llama.cpp's mat-vec dot
+   products with it: Arc Pro B70, Qwen3.8-27B Q4_K_M tg128 21.6 -> 23.4 t/s. */
+OCU_F16_FN float __ocu_half2float_native(__half h)
+{
+#if defined(OCU_F16_NATIVE)
+    return (float)__builtin_bit_cast(_Float16, h.__x);
+#else
+    return ocu_fp16::to_float(h.__x);
+#endif
+}
 
 #define OCU_FROM(name, T, mode)                                                    \
     OCU_F16_FN __half name(T v)                                                        \
