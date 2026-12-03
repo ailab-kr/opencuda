@@ -38,7 +38,9 @@ typedef enum ocu_dtype {
     OCU_DT_I32    = 5,
     /* block-quantised family (reserved: no version 1 operator takes them) */
     OCU_DT_Q8_B32 = 0x101, /* 32 values: binary16 scale + 32 x int8 (34 B) */
-    OCU_DT_Q4_B32 = 0x102  /* 32 values: binary16 scale + 16 B of 4-bit (18 B) */
+    OCU_DT_Q4_B32 = 0x102, /* 32 values: binary16 scale + 16 B of 4-bit (18 B) */
+    OCU_DT_Q4_K   = 0x103  /* 256 values: GGML's Q4_K super-block (144 B): binary16 d and dmin, 12 B of
+                              6-bit sub-block scales and mins, 128 B of 4-bit values (backend extension) */
 } ocu_dtype;
 
 static inline int ocu_dtype_is_blocked(ocu_dtype dt) { return (int)dt >= 0x100; }
@@ -54,6 +56,7 @@ static inline size_t ocu_dtype_size(ocu_dtype dt)
     case OCU_DT_I32:    return 4;
     case OCU_DT_Q8_B32: return 34;
     case OCU_DT_Q4_B32: return 18;
+    case OCU_DT_Q4_K:   return 144;
     case OCU_DT_NONE:   return 0;
     }
     return 0;
@@ -62,6 +65,7 @@ static inline size_t ocu_dtype_size(ocu_dtype dt)
 /* Values per block (1 for plain types, 0 when unknown). */
 static inline uint32_t ocu_dtype_block(ocu_dtype dt)
 {
+    if (dt == OCU_DT_Q4_K) return 256;
     if (dt == OCU_DT_Q8_B32 || dt == OCU_DT_Q4_B32) return 32;
     return ocu_dtype_size(dt) ? 1u : 0u;
 }
@@ -95,7 +99,12 @@ typedef enum ocu_op {
     OCU_OP_ROPE     = 6, /* x, pos, y: rotary embedding (optional in v1) */
     OCU_OP_QMATMUL  = 7  /* A, W, absmax, C: C = A dequant(W)^T + beta C, W in bitsandbytes'
                             NF4 (block 64); A bf16 [M,K], W I8 [N,K/2], absmax F32 [N,K/64],
-                            C F32 [M,N]; p.gemm.beta (optional in v1) */
+                            C F32 [M,N]; p.gemm.beta (optional in v1).
+                            Grouped form (backend extension, W dtype OCU_DT_Q4_K): A f16 [R,K],
+                            W Q4_K [E,N,K] (strides in blocks), idx I32 [E+1+R] = row bounds per
+                            expert then each row's output row, C F32 [*,N]:
+                            C[idx[E+1+r], n] = sum_k A[r,k] dequant(W[e])[n,k] for r in
+                            [idx[e], idx[e+1]) */
 } ocu_op;
 
 #define OCU_OP_COUNT 8u /* op values are below this */
@@ -221,6 +230,7 @@ static inline const char *ocu_dtype_name(ocu_dtype dt)
     case OCU_DT_I32:    return "i32";
     case OCU_DT_Q8_B32: return "q8_b32";
     case OCU_DT_Q4_B32: return "q4_b32";
+    case OCU_DT_Q4_K:   return "q4_k";
     }
     return "unknown";
 }
