@@ -3006,6 +3006,157 @@ static const char k_iqmoe_src[] =
 #pragma GCC diagnostic pop
 #endif
 
+#if defined(__GNUC__)
+#pragma GCC diagnostic push
+#pragma GCC diagnostic ignored "-Woverlength-strings"
+#endif
+/* Dense C[M, N] (f32) = A[M, K] (f16) * dequant(W)[N, K]^T, W rows of GGML quantised blocks (QT: 8 q8_0, 4 Q4_K,
+   5 Q5_K, 6 Q6_K, 44 IQ4_XS, 40 IQ4_NL). Swapped like ocu_hgemm4s (the weights are DPAS's A operand): a work-group
+   is 64 weight rows x 512 rows of A. Per k-stage of 64 the work-group dequantises its 64 x 64 weights once into
+   local memory (double buffered); each of its 16 sub-groups multiplies them with 32 rows of A read by 2D
+   transposed block reads; split-K over grid z when there are few work-groups. Arc Pro B70, q8_0, M 512: N 8192 K 2048 264 us (the f16 GEMM alone 251, plus 100-150 us
+   to dequantise first). */
+static const char k_q8gemm_src[] =
+    "#pragma OPENCL EXTENSION cl_khr_fp16 : enable\n"
+    "#pragma OPENCL EXTENSION cl_intel_subgroups : enable\n"
+    "#pragma OPENCL EXTENSION cl_intel_subgroups_short : enable\n"
+    "#pragma OPENCL EXTENSION cl_intel_subgroup_local_block_io : enable\n"
+    "#pragma OPENCL EXTENSION cl_intel_subgroup_matrix_multiply_accumulate : enable\n"
+    "#pragma OPENCL EXTENSION cl_intel_subgroup_2d_block_io : enable\n"
+    "#define SGM 16\n"
+    "#define NT (16 * SGM)\n"
+    "#define BK 64\n"
+    "#if QT == 8\n"
+    "#define BS 34\n"
+    "#define BV 32\n"
+    "#elif QT == 40\n"
+    "#define BS 18\n"
+    "#define BV 32\n"
+    "#elif QT == 4\n"
+    "#define BS 144\n"
+    "#define BV 256\n"
+    "#elif QT == 5\n"
+    "#define BS 176\n"
+    "#define BV 256\n"
+    "#elif QT == 6\n"
+    "#define BS 210\n"
+    "#define BV 256\n"
+    "#else\n"
+    "#define BS 136\n"
+    "#define BV 256\n"
+    "#endif\n"
+    "#if QT == 40 || QT == 44\n"
+    "constant char kv4[16] = {-127, -104, -83, -65, -49, -35, -22, -10, 1, 13, 25, 38, 53, 69, 89, 113};\n"
+    "#endif\n"
+    "// 16 bytes from a 2-byte aligned address\n"
+    "inline uchar16 ld16(global const uchar *p) { return as_uchar16(vload8(0, (global const ushort *)p)); }\n"
+    "// the 16 values k .. k+15 of the block row at blk (k: offset within the block, a multiple of 16)\n"
+    "inline half16 deq16(global const uchar *blk, int k)\n"
+    "{\n"
+    "    const float d = vload_half(0, (global const half *)blk);\n"
+    "#if QT == 8\n"
+    "    return convert_half16(convert_float16(as_char16(ld16(blk + 2 + k))) * d);\n"
+    "#elif QT == 40\n"
+    "    const uchar8 b0 = as_uchar8(vload4(0, (global const ushort *)(blk + 2)));\n"
+    "    const uchar8 b1 = as_uchar8(vload4(1, (global const ushort *)(blk + 2)));\n"
+    "    const uchar16 qs = (uchar16)(b0, b1);\n"
+    "    const uchar16 nib = k ? qs >> (uchar)4 : qs & (uchar)15;\n"
+    "    float16 v;\n"
+    "    for (int i = 0; i < 16; ++i) v[i] = kv4[nib[i]];\n"
+    "    return convert_half16(v * d);\n"
+    "#elif QT == 4 || QT == 5\n"
+    "    const int j = k >> 5, l0 = k & 16;\n"
+    "    global const uchar *sc = blk + 4;\n"
+    "    int s, m;\n"
+    "    if (j < 4) { s = sc[j] & 63; m = sc[j + 4] & 63; }\n"
+    "    else { s = (sc[j + 4] & 15) | ((sc[j - 4] >> 6) << 4); m = (sc[j + 4] >> 4) | ((sc[j] >> 6) << 4); }\n"
+    "    const float dmin = vload_half(1, (global const half *)blk);\n"
+    "#if QT == 4\n"
+    "    const uchar16 qs = vload16(0, blk + 16 + 32 * (j >> 1) + l0);\n"
+    "#else\n"
+    "    const uchar16 qs = vload16(0, blk + 48 + 32 * (j >> 1) + l0);\n"
+    "    const uchar16 qh = vload16(0, blk + 16 + l0);\n"
+    "#endif\n"
+    "    uchar16 q = (j & 1) ? qs >> (uchar)4 : qs & (uchar)15;\n"
+    "#if QT == 5\n"
+    "    q |= ((qh >> (uchar)j) & (uchar)1) << (uchar)4;\n"
+    "#endif\n"
+    "    return convert_half16(convert_float16(q) * (d * (float)s) - dmin * (float)m);\n"
+    "#elif QT == 6\n"
+    "    const int hf = k >> 7, qu = (k >> 5) & 3, l0 = k & 16;\n"
+    "    const uchar16 ql = ld16(blk + 64 * hf + 32 * (qu & 1) + l0);\n"
+    "    const uchar16 qh = ld16(blk + 128 + 32 * hf + l0);\n"
+    "    const char sc = ((global const char *)blk)[192 + 8 * hf + (l0 >> 4) + 2 * qu];\n"
+    "    const float dd = vload_half(0, (global const half *)(blk + 208));\n"
+    "    const uchar16 lo = (qu >> 1) ? ql >> (uchar)4 : ql & (uchar)15;\n"
+    "    const uchar16 q = lo | (((qh >> (uchar)(2 * qu)) & (uchar)3) << (uchar)4);\n"
+    "    return convert_half16((convert_float16(q) - 32.0f) * (dd * (float)sc));\n"
+    "#else /* IQ4_XS */\n"
+    "    const int ib = k >> 5;\n"
+    "    const uint sh = *(global const ushort *)(blk + 2);\n"
+    "    const int ls = ((blk[4 + (ib >> 1)] >> (4 * (ib & 1))) & 15) | (((sh >> (2 * ib)) & 3) << 4);\n"
+    "    const uchar16 qs = vload16(0, blk + 8 + 16 * ib);\n"
+    "    const uchar16 nib = (k & 16) ? qs >> (uchar)4 : qs & (uchar)15;\n"
+    "    float16 v;\n"
+    "    for (int i = 0; i < 16; ++i) v[i] = kv4[nib[i]];\n"
+    "    return convert_half16(v * (d * (float)(ls - 32)));\n"
+    "#endif\n"
+    "}\n"
+    "__attribute__((intel_reqd_sub_group_size(16))) __attribute__((reqd_work_group_size(NT, 1, 1)))\n"
+    "kernel void ocu_qx_gemm(int M, int N, int K, global const ushort *A, int lda, global const uchar *W, long ldw,\n"
+    "                        global float *C, int ldc, int kc)\n"
+    "{\n"
+    "    local ushort Ws[2][BK / 16][64][16];\n"
+    "    const int tid = get_local_id(0), sg = get_sub_group_id(), lane = get_sub_group_local_id();\n"
+    "    const int n0 = get_group_id(0) * 64, m0 = get_group_id(1) * 32 * SGM + sg * 32;\n"
+    "    const int wA = K * 2, pA = lda * 2;\n"
+    "    const int z = get_group_id(2), kbeg = z * kc, kend = min(K, kbeg + kc);\n"
+    "    C += (long)z * M * ldc;\n"
+    "    float8 acc[8][2];\n"
+    "    for (int i = 0; i < 8; ++i) { acc[i][0] = (float8)0.0f; acc[i][1] = (float8)0.0f; }\n"
+    "    const int row = tid & 63, kq = tid >> 6;\n"
+    "    global const uchar *Wr = W + (long)min(n0 + row, N - 1) * ldw;\n"
+    "    half16 h;\n"
+    "#define LOADW(k0) { const int kk = (k0) + 16 * kq; h = deq16(Wr + (kk / BV) * BS, kk % BV); }\n"
+    "#define STOREW(buf) { vstore8(as_ushort8(h.lo), 0, &Ws[buf][kq][row][0]); vstore8(as_ushort8(h.hi), 0, &Ws[buf][kq][row][8]); }\n"
+    "    LOADW(kbeg)\n"
+    "    STOREW(0)\n"
+    "    barrier(CLK_LOCAL_MEM_FENCE);\n"
+    "    int cur = 0;\n"
+    "    for (int k0 = kbeg; k0 < kend; k0 += BK) {\n"
+    "        const bool more = k0 + BK < kend;\n"
+    "        if (more) LOADW(k0 + BK)\n"
+    "        for (int kb = 0; kb < BK / 16; ++kb) {\n"
+    "            uint16 t;\n"
+    "            intel_sub_group_2d_block_read_transpose_32b_32r8x1c((global void *)A, wA, M, pA, (int2)((k0 + 16 * kb) / 2, m0), (private uint *)&t);\n"
+    "            const int8 b0 = as_int8(t.even), b1 = as_int8(t.odd);\n"
+    "            for (int i = 0; i < 8; ++i) {\n"
+    "                const short8 a = as_short8(intel_sub_group_block_read_us8(&Ws[cur][kb][8 * i][0]));\n"
+    "                acc[i][0] = intel_sub_group_f16_f16_matrix_mad_k16(a, b0, acc[i][0]);\n"
+    "                acc[i][1] = intel_sub_group_f16_f16_matrix_mad_k16(a, b1, acc[i][1]);\n"
+    "            }\n"
+    "        }\n"
+    "        if (more) STOREW(cur ^ 1)\n"
+    "        barrier(CLK_LOCAL_MEM_FENCE);\n"
+    "        cur ^= 1;\n"
+    "    }\n"
+    "    for (int j = 0; j < 2; ++j) {\n"
+    "        const int gm = m0 + 16 * j + lane;\n"
+    "        if (gm >= M) continue;\n"
+    "        for (int i = 0; i < 8; ++i) {\n"
+    "            const int n = n0 + 8 * i;\n"
+    "            if (n + 8 <= N && ((ldc | n) & 3) == 0) { vstore8(acc[i][j], 0, C + (long)gm * ldc + n); continue; }\n"
+    "            const float v8[8] = {acc[i][j].s0, acc[i][j].s1, acc[i][j].s2, acc[i][j].s3, acc[i][j].s4, acc[i][j].s5, acc[i][j].s6, acc[i][j].s7};\n"
+    "            for (int r = 0; r < 8 && n + r < N; ++r) C[(long)gm * ldc + n + r] = v8[r];\n"
+    "        }\n"
+    "    }\n"
+    "}\n"
+    "\n"
+;
+#if defined(__GNUC__)
+#pragma GCC diagnostic pop
+#endif
+
 typedef struct ocu_op_plan {
     ocu_device *dev;
     cl_kernel   k;
@@ -3019,7 +3170,9 @@ typedef struct ocu_op_plan {
     int         sgm4, sgn4; /* its sub-group grid */
     int         bm, bn;     /* FP32 kernel tile (128 x 128 unless the shape is small) */
     int         qm;         /* OCU_OP_QMATMUL (NF4) plan */
-    int         qg, E, R;   /* grouped Q4_K / Q5_K plan (OCU_OP_QMATMUL): 4 or 5 (bits), experts, rows of A */
+    int         qg, E, R;   /* grouped QMATMUL plan: 4, 5 (Q4_K, Q5_K), 22, 21 (IQ2_S, IQ3_S), experts, rows of A;
+                               8: the dense quantised form (M, N, K, wstride = bytes per weight row, qt) */
+    int         qt;         /* dense quantised form: the kernel's QT (8, 4, 5, 6, 44, 40) */
     long        wstride;    /* bytes from one expert's weights to the next */
     void       *part;       /* S x M x N partial sums when S > 1 */
     cl_kernel   reduce;
@@ -3027,7 +3180,7 @@ typedef struct ocu_op_plan {
 } ocl_gemm_plan;
 
 static pthread_mutex_t ops_lock = PTHREAD_MUTEX_INITIALIZER;
-typedef struct { ocu_device *dev; cl_kernel k[4]; cl_kernel kp[4]; cl_kernel kt[4][4][4][2]; cl_kernel reduce; int state; int xmx; cl_kernel hk[2][3][4][2]; cl_kernel hk4[2][3][4][2]; cl_kernel nf4; int blk; cl_kernel q4kmoe[2]; cl_kernel iqmoe[2]; } ocl_ops_dev; /* state: 0 new, 1 ok, -1 no */
+typedef struct { ocu_device *dev; cl_kernel k[4]; cl_kernel kp[4]; cl_kernel kt[4][4][4][2]; cl_kernel reduce; int state; int xmx; cl_kernel hk[2][3][4][2]; cl_kernel hk4[2][3][4][2]; cl_kernel nf4; int blk; cl_kernel q4kmoe[2]; cl_kernel iqmoe[2]; cl_kernel qxg[6]; } ocl_ops_dev; /* state: 0 new, 1 ok, -1 no */
 static ocl_ops_dev ops_devs[16];
 
 static int ops_enabled(ocu_device *d)
@@ -3357,12 +3510,73 @@ static cl_kernel q4kmoe_kernel(ocu_device *d, ocl_ops_dev *o, int qt)
     return k;
 }
 
+/* Dense quantised OCU_OP_QMATMUL (three tensors): A f16 [M, K] (row stride lda), W [N, K] in OCU_DT_Q8_B32, Q4_K,
+   Q5_K, Q6_K, IQ4_XS or IQ4_NL blocks (stride[0] blocks per row), C F32 [M, N] (row stride ldc), overwritten.
+   K % 64 == 0 and a whole number of blocks. */
+static int qd_qt(ocu_dtype dt)
+{
+    switch ((int)dt) {
+    case OCU_DT_Q8_B32: return 8;
+    case OCU_DT_Q4_K: return 4;
+    case OCU_DT_Q5_K: return 5;
+    case OCU_DT_Q6_K: return 6;
+    case OCU_DT_IQ4_XS: return 44;
+    case OCU_DT_IQ4_NL: return 40;
+    default: return 0;
+    }
+}
+static int q8_desc(const ocu_op_desc *d)
+{
+    return d != NULL && d->op == OCU_OP_QMATMUL && d->num_tensors == 3 && qd_qt(d->tensors[1].dtype) != 0;
+}
+static ocu_status q8_shape(const ocu_op_desc *d, ocl_gemm_plan *p)
+{
+    if (!q8_desc(d) || d->flags != 0) return OCU_ERR_NOT_SUPPORTED;
+    const ocu_tensor_desc *a = &d->tensors[0], *w = &d->tensors[1], *c = &d->tensors[2];
+    if (a->dtype != OCU_DT_F16 || c->dtype != OCU_DT_F32 || a->rank != 2 || w->rank != 2 || c->rank != 2)
+        return OCU_ERR_NOT_SUPPORTED;
+    const long M = a->shape[0], K = a->shape[1], N = w->shape[0], bv = (long)ocu_dtype_block(w->dtype);
+    if (M <= 0 || N <= 0 || K < 64 || K % 64 != 0 || K % bv != 0 || w->shape[1] != K || c->shape[0] != M ||
+        c->shape[1] != N || M > 0x7fffffffL || K > 0x3fffffffL)
+        return OCU_ERR_NOT_SUPPORTED;
+    if (a->stride[1] != 1 || a->stride[0] < K || a->stride[0] % 8 != 0 || a->stride[0] > 0x3fffffffL ||
+        w->stride[1] != 1 || w->stride[0] < K / bv || c->stride[1] != 1 || c->stride[0] < N || c->stride[0] > 0x7fffffffL)
+        return OCU_ERR_NOT_SUPPORTED;
+    memset(p, 0, sizeof *p);
+    p->qg = 8;
+    p->qt = qd_qt(w->dtype);
+    p->M = (int)M; p->N = (int)N; p->K = (int)K; p->batch = 1;
+    p->lda = a->stride[0]; p->ldc = c->stride[0];
+    p->wstride = (long)w->stride[0] * (long)ocu_dtype_size(w->dtype);
+    p->E = (int)ocu_dtype_size(w->dtype);   /* bytes per block */
+    p->R = (int)bv;                         /* values per block */
+    p->in = OCU_DT_F16; p->out = OCU_DT_F32;
+    return OCU_OK;
+}
+static cl_kernel q8gemm_kernel(ocu_device *d, ocl_ops_dev *o, int qt)
+{
+    const int slot = qt == 8 ? 0 : qt == 4 ? 1 : qt == 5 ? 2 : qt == 6 ? 3 : qt == 44 ? 4 : 5;
+    if (o->qxg[slot] != NULL) return o->qxg[slot];
+    const ocl_api *a = ocl_load();
+    cl_int err = CL_SUCCESS;
+    const char *src = k_q8gemm_src;
+    cl_program prog = a->CreateProgramWithSource(d->ctx, 1, &src, NULL, &err);
+    if (prog == NULL) return NULL;
+    char opts[96];
+    snprintf(opts, sizeof opts, "-cl-std=CL3.0 -cl-intel-256-GRF-per-thread -DQT=%d", qt);
+    err = a->BuildProgram(prog, 1, &d->entry->device, opts, NULL, NULL);
+    cl_kernel k = err == CL_SUCCESS ? a->CreateKernel(prog, "ocu_qx_gemm", &err) : NULL;
+    if (k == NULL && verbose()) fprintf(stderr, "ocu opencl: the quantised GEMM (QT %d) does not build here (%d)\n", qt, (int)err);
+    a->ReleaseProgram(prog);
+    o->qxg[slot] = k;
+    return k;
+}
 static ocu_status ops_query(ocu_device *dev, const ocu_op_desc *d, ocu_op_caps *caps)
 {
-    if (qg_desc(d)) {
+    if (qg_desc(d) || q8_desc(d)) {
         ocl_gemm_plan p;
         if (dev == NULL || caps == NULL) return OCU_ERR_INVALID_VALUE;
-        ocu_status st = qg_shape(d, &p);
+        ocu_status st = q8_desc(d) ? q8_shape(d, &p) : qg_shape(d, &p);
         if (st != OCU_OK) return st;
         pthread_mutex_lock(&ops_lock);
         ocl_ops_dev *o = ops_dev(dev);
@@ -3403,13 +3617,13 @@ static ocu_status ops_query(ocu_device *dev, const ocu_op_desc *d, ocu_op_caps *
 static ocu_status ops_plan(ocu_device *dev, const ocu_op_desc *d, ocu_op_plan **out)
 {
     if (dev == NULL || out == NULL) return OCU_ERR_INVALID_VALUE;
-    if (qg_desc(d)) {
+    if (qg_desc(d) || q8_desc(d)) {
         ocl_gemm_plan p;
-        ocu_status st = qg_shape(d, &p);
+        ocu_status st = q8_desc(d) ? q8_shape(d, &p) : qg_shape(d, &p);
         if (st != OCU_OK) return st;
         pthread_mutex_lock(&ops_lock);
         ocl_ops_dev *o = ops_dev(dev);
-        cl_kernel k = o != NULL && xmx_enabled(dev) ? q4kmoe_kernel(dev, o, p.qg) : NULL;
+        cl_kernel k = o == NULL || !xmx_enabled(dev) ? NULL : p.qg == 8 ? q8gemm_kernel(dev, o, p.qt) : q4kmoe_kernel(dev, o, p.qg);
         pthread_mutex_unlock(&ops_lock);
         if (k == NULL) return OCU_ERR_NOT_SUPPORTED;
         ocl_gemm_plan *pl = malloc(sizeof *pl);
@@ -3417,8 +3631,32 @@ static ocu_status ops_plan(ocu_device *dev, const ocu_op_desc *d, ocu_op_plan **
         *pl = p;
         pl->dev = dev;
         pl->k = k;
-        snprintf(pl->name, sizeof pl->name, pl->qg > 5 ? "ocu_iq%d_moe(xmx) E%d R%d N%d K%d" : "ocu_q%dk_moe(xmx) E%d R%d N%d K%d",
-                 pl->qg > 5 ? (pl->qg == 22 ? 2 : 3) : pl->qg, pl->E, pl->R, pl->N, pl->K);
+        if (pl->qg == 8) {
+            /* Few work-groups (64 weight rows x 512 rows of A each; about 64 fit the B70 at a time) and a long K (8K+):
+               split K so the last wave is not mostly empty (slices a multiple of 256, partial sums reduced after). */
+            const long wg = (long)((pl->N + 63) / 64) * ((pl->M + 511) / 512);
+            int S = 1;
+            /* Only for a long K: the reduction is a pass over S partial products (Qwen3.6, K 4096 x 32 groups: 3% slower
+               split; Qwen3.8-27B, K 17408 x 80 groups: 1955 -> 1434 us plus a 145 us reduction). */
+            if (wg < 128 && pl->K >= 8192) { S = (int)((256 + wg - 1) / wg); if (S > 4) S = 4; }
+            { const char *fs = getenv("OCU_OPENCL_QX_SPLIT"); if (fs != NULL) S = atoi(fs); }
+            pl->S = 1;
+            pl->kc = pl->K;
+            if (S > 1 && o != NULL && o->reduce != NULL) {
+                int kc = (pl->K + S - 1) / S;
+                kc = (kc + 255) / 256 * 256;
+                S = (pl->K + kc - 1) / kc;
+                void *part = NULL;
+                if (S > 1 && ocl_mem_alloc(dev, (size_t)S * pl->M * pl->N * sizeof(float), &part) == OCU_OK) {
+                    pl->S = S; pl->kc = kc; pl->part = part; pl->reduce = o->reduce;
+                }
+            }
+            snprintf(pl->name, sizeof pl->name, "ocu_qx_gemm(xmx %s) M%d N%d K%d split %d",
+                     pl->qt == 8 ? "q8_0" : pl->qt == 4 ? "q4_K" : pl->qt == 5 ? "q5_K" : pl->qt == 6 ? "q6_K" : pl->qt == 44 ? "iq4_xs" : "iq4_nl",
+                     pl->M, pl->N, pl->K, pl->S);
+        } else
+            snprintf(pl->name, sizeof pl->name, pl->qg > 5 ? "ocu_iq%d_moe(xmx) E%d R%d N%d K%d" : "ocu_q%dk_moe(xmx) E%d R%d N%d K%d",
+                     pl->qg > 5 ? (pl->qg == 22 ? 2 : 3) : pl->qg, pl->E, pl->R, pl->N, pl->K);
         *out = pl;
         return OCU_OK;
     }
@@ -3583,6 +3821,60 @@ static ocu_status ops_plan(ocu_device *dev, const ocu_op_desc *d, ocu_op_plan **
 static ocu_status ops_execute(ocu_op_plan *pl, ocu_queue *q, const ocu_tensor *t, uint32_t n)
 {
     if (pl != NULL && device_faulted(pl->dev)) return OCU_ERR_LAUNCH_FAILED;  /* fault guard */
+    if (pl != NULL && pl->qg == 8) {
+        if (t == NULL || n != 3) return OCU_ERR_INVALID_VALUE;
+        ocu_device *d = pl->dev;
+        if (q != NULL && q->dev != d) return OCU_ERR_INVALID_HANDLE;
+        if (!table_has(d, t[0].data, ((size_t)(pl->M - 1) * pl->lda + pl->K) * 2) ||
+            !table_has(d, t[1].data, (size_t)(pl->N - 1) * pl->wstride + (size_t)(pl->K / pl->R) * pl->E) ||
+            !table_has(d, t[2].data, ((size_t)(pl->M - 1) * pl->ldc + pl->N) * 4))
+            return OCU_ERR_NOT_SUPPORTED;
+        /* 2D block reads of A: 64-byte aligned base, row pitch a multiple of 16 bytes; weights by 2-byte loads */
+        if (((uintptr_t)t[0].data & 63) != 0 || (pl->lda * 2) % 16 != 0 || ((uintptr_t)t[1].data & 1) != 0 || pl->wstride % 2 != 0)
+            return OCU_ERR_NOT_SUPPORTED;
+        ocu_queue *queue = q != NULL ? q : d->sync_q;
+        const ocl_api *a = ocl_load();
+        const int lda = (int)pl->lda, ldc = (int)pl->ldc;
+        const int split = pl->S > 1, ldp = pl->N, kc = split ? pl->kc : pl->K;
+        size_t lws[3] = {256, 1, 1}, gws[3] = {(size_t)((pl->N + 63) / 64) * 256, (size_t)((pl->M + 511) / 512), (size_t)(split ? pl->S : 1)};
+        cl_event ev = NULL, ev_main = NULL;
+        pthread_mutex_lock(&ops_lock);
+        cl_uint i = 0;
+        cl_int err = a->SetKernelArg(pl->k, i++, sizeof(int), &pl->M);
+        err |= a->SetKernelArg(pl->k, i++, sizeof(int), &pl->N);
+        err |= a->SetKernelArg(pl->k, i++, sizeof(int), &pl->K);
+        err |= a->SetKernelArgSVMPointer(pl->k, i++, t[0].data);
+        err |= a->SetKernelArg(pl->k, i++, sizeof(int), &lda);
+        err |= a->SetKernelArgSVMPointer(pl->k, i++, t[1].data);
+        err |= a->SetKernelArg(pl->k, i++, sizeof(long), &pl->wstride);
+        err |= a->SetKernelArgSVMPointer(pl->k, i++, split ? pl->part : t[2].data);
+        err |= a->SetKernelArg(pl->k, i++, sizeof(int), split ? &ldp : &ldc);
+        err |= a->SetKernelArg(pl->k, i++, sizeof(int), &kc);
+        if (err == CL_SUCCESS)
+            err = a->EnqueueNDRangeKernel(queue->q, pl->k, 3, NULL, gws, lws, 0, NULL, split ? (trace_on() ? &ev_main : NULL) : &ev);
+        if (err == CL_SUCCESS && split) {   /* C = sum of the S partial products (in slice order) */
+            const float one = 1.0f, zero = 0.0f;
+            const long ldc_l = pl->ldc;
+            cl_uint r = 0;
+            err = a->SetKernelArg(pl->reduce, r++, sizeof(int), &pl->M);
+            err |= a->SetKernelArg(pl->reduce, r++, sizeof(int), &pl->N);
+            err |= a->SetKernelArg(pl->reduce, r++, sizeof(int), &pl->S);
+            err |= a->SetKernelArg(pl->reduce, r++, sizeof(float), &one);
+            err |= a->SetKernelArg(pl->reduce, r++, sizeof(float), &zero);
+            err |= a->SetKernelArgSVMPointer(pl->reduce, r++, pl->part);
+            err |= a->SetKernelArgSVMPointer(pl->reduce, r++, t[2].data);
+            err |= a->SetKernelArg(pl->reduce, r++, sizeof(long), &ldc_l);
+            size_t rl[3] = {16, 16, 1}, rg[3] = {(size_t)(pl->N + 15) / 16 * 16, (size_t)(pl->M + 15) / 16 * 16, 1};
+            if (err == CL_SUCCESS) err = a->EnqueueNDRangeKernel(queue->q, pl->reduce, 3, NULL, rg, rl, 0, NULL, &ev);
+        }
+        pthread_mutex_unlock(&ops_lock);
+        if (err == CL_SUCCESS && trace_on()) {
+            if (ev_main != NULL) { trace_add_name(pl->name, ev_main); trace_add_name("[qx split-K reduce]", ev); }
+            else trace_add_name(pl->name, ev);
+        }
+        if (ev_main != NULL) a->ReleaseEvent(ev_main);
+        return finish_enqueue(queue, q == NULL, err, ev);
+    }
     if (pl != NULL && pl->qg) {
         if (t == NULL || n != 4) return OCU_ERR_INVALID_VALUE;
         ocu_device *d = pl->dev;

@@ -848,6 +848,9 @@ if(TARGET ocu_cublas_cpu)
   # the grouped Q4_K extension: NOT_SUPPORTED on the CPU path (SKIP); on GPUs with XMX run the same program by hand
   ocu_add_cpu_cu_executable(cublas_grouped_q4k libs/cublas_grouped_q4k.cu LIBRARIES ocu_cublas_cpu)
   add_test(NAME cublas_grouped_q4k_cpu COMMAND cublas_grouped_q4k)
+  # the dense q8 extension: likewise SKIP on the CPU path
+  ocu_add_cpu_cu_executable(cublas_q8_gemm libs/cublas_q8_gemm.cu LIBRARIES ocu_cublas_cpu)
+  add_test(NAME cublas_q8_gemm_cpu COMMAND cublas_q8_gemm)
 endif()
 # The reference BLAS cases (conformance/oracle) through the library, for
 # the functions it offers.

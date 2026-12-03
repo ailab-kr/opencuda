@@ -54,6 +54,24 @@ cublasStatus_t ocublasGemmGroupedIQ2S(cublasHandle_t handle, int E, int R, int N
 cublasStatus_t ocublasGemmGroupedIQ3S(cublasHandle_t handle, int E, int R, int N, int K, const void *A, int lda,
                                       const void *W, long long w_expert_stride, const int *idx, float *C,
                                       int c_rows, int ldc);
+/*
+ * Dense C[M,N] (f32, row stride ldc, overwritten) = A[M,K] (f16, row stride lda) * dequant(W)[N,K]^T, row-major.
+ * W: N rows of K/32 q8 blocks (34 bytes: binary16 d, 32 x int8; GGML's block_q8_0), ldw blocks from one row to the
+ * next, 2-byte aligned. A 64-byte aligned, lda a multiple of 8. Weights are converted to binary16 for the product
+ * (f32 accumulation). CUBLAS_STATUS_NOT_SUPPORTED when the device or the arguments are not supported.
+ */
+#define OCU_CUBLAS_HAVE_Q8_GEMM 1
+cublasStatus_t ocublasGemmQ8(cublasHandle_t handle, int M, int N, int K, const void *A, int lda, const void *W,
+                             long long ldw, float *C, int ldc);
+/* The same with other GGML block formats (block_q4_K, block_q5_K, block_q6_K, block_iq4_xs: 256 values;
+   block_q8_0, block_iq4_nl: 32 values); ldw counts blocks. K a multiple of 64 and of the block. */
+typedef enum {
+    OCUBLAS_QUANT_Q8_0 = 0, OCUBLAS_QUANT_Q4_K = 1, OCUBLAS_QUANT_Q5_K = 2, OCUBLAS_QUANT_Q6_K = 3,
+    OCUBLAS_QUANT_IQ4_XS = 4, OCUBLAS_QUANT_IQ4_NL = 5
+} ocublasQuantType;
+#define OCU_CUBLAS_HAVE_QUANT_GEMM 1
+cublasStatus_t ocublasGemmQuant(cublasHandle_t handle, ocublasQuantType type, int M, int N, int K, const void *A, int lda,
+                                const void *W, long long ldw, float *C, int ldc);
 #ifdef __cplusplus
 }
 #endif
