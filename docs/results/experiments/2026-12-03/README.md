@@ -151,3 +151,43 @@ Qwen3.6 4 % slower); more rows per block (slower on every model); one 12-byte re
 for the K-quant scales (7 % slower); IQ4 lookups by sub-group shuffle (113 GB/s) or a
 256-entry pair table (`iq4bench.cu`); a branch-free integer half -> float (right,
 no faster).
+## Exp 12 (same day): prompt processing of the MoE models
+
+Qwen3.6-35B-A3B UD-Q4_K_XL, pp512 (llama-bench, FA on unless noted; SYCL 3189):
+
+| step | change | pp512 t/s |
+|---|---|---|
+| start (end of exp 10) | | 1321 |
+| exp 11's mat-vec work (FA builds, same patch) | | 1998 |
+| 1 | OpenGPU: square f32 GEMM tiles (the MoE router GEMM 893 -> 69 us; `sgbench.cu`) | 2133 |
+| 2 | OpenGPU `ocublasGemmGroupedQ4K` for Q4_K experts (XMX, `q4k_moe_proto.c` then the backend) | 2376 |
+| 3 | `ocublasGemmGroupedQ5K` for the Q5_K down experts | 2709 |
+| 3, FA off | | 2823 (0.89 of SYCL) |
+
+Inkling-2-Mini Q4_K_M: 985 -> 1182 t/s (SYCL 414).
+
+Qwen3.6-35B-A3B UD-IQ3_S (IQ2_S gate/up experts, IQ3_S down): with `ocublasGemmGroupedIQ2S` /
+`IQ3S` (the same kernel taking values from GGML's codebooks, passed after idx) pp512 2035 -> 2543
+t/s FA off, 1976 -> 2447 FA on: **1.06x SYCL (2394)**. Per call (test-backend-ops shapes above):
+IQ3_S gate/up 1378 -> 1197 us, down 1384 -> 901; IQ2_S gate/up 876, down 621 (`exp12_iq.sh`).
+MUL_MAT_ID 1097/1097 with the grouped products. `llama-opengpu-intel.patch` now
+holds every llama.cpp change (mmvq.cu, vecdotq.cuh, mmq.cu; `mk_q4k_moe_llama.py`
+the MoE part).
+
+The grouped product per call, the same shapes in llama.cpp's test-backend-ops (256
+experts, 8 used, 512 tokens):
+
+| | llama.cpp MMQ via OpenGPU | grouped XMX | SYCL |
+|---|---|---|---|
+| Q4_K gate/up (2048 -> 512) | 1067 us | 663 | 828 |
+| Q4_K down (512 -> 2048) | 1003 | 569 | 643 |
+| Q5_K gate/up | 1334 | 768 | 1164 |
+| Q5_K down | 1251 | 682 | 686 |
+
+How the kernel got there (`q4k_moe_proto.c`, standalone OpenCL; the same shapes):
+first form 586 us; 2D block reads of A and half2 dequantisation 523; sharing A
+through local memory or two column blocks per sub-group did not help (spills);
+in llama.cpp the expert sizes vary (some experts get many tokens), and spreading
+each expert's rows over eight work-groups took the in-model call from 878 to 464 us.
+Left in a pass of 512 tokens: gated delta-net 22.5 ms (SYCL about 17.5), q8_0
+weights dequantised to f16 before each GEMM 20.7 ms, FlashAttention 17 ms.
