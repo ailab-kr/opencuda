@@ -43,7 +43,12 @@ typedef enum ocu_dtype {
                               6-bit sub-block scales and mins, 128 B of 4-bit values (backend extension) */
     OCU_DT_Q5_K   = 0x104, /* 256 values: GGML's Q5_K super-block (176 B): as Q4_K plus 32 B of fifth bits */
     OCU_DT_IQ2_S  = 0x105, /* 256 values: GGML's IQ2_S block (82 B), values from a caller-supplied codebook */
-    OCU_DT_IQ3_S  = 0x106  /* 256 values: GGML's IQ3_S block (110 B), values from a caller-supplied codebook */
+    OCU_DT_IQ3_S  = 0x106, /* 256 values: GGML's IQ3_S block (110 B), values from a caller-supplied codebook */
+    OCU_DT_Q6_K   = 0x107, /* 256 values: GGML's Q6_K super-block (210 B): 128 B low 4 bits, 64 B high 2 bits,
+                                16 int8 scales, binary16 d */
+    OCU_DT_IQ4_XS = 0x108, /* 256 values: GGML's IQ4_XS block (136 B): d, 6-bit sub-block scales, 4-bit indices
+                                into GGML's 16-value non-linear table */
+    OCU_DT_IQ4_NL = 0x109  /* 32 values: GGML's IQ4_NL block (18 B): d, 4-bit indices into the same table */
 } ocu_dtype;
 
 static inline int ocu_dtype_is_blocked(ocu_dtype dt) { return (int)dt >= 0x100; }
@@ -63,6 +68,9 @@ static inline size_t ocu_dtype_size(ocu_dtype dt)
     case OCU_DT_Q5_K:   return 176;
     case OCU_DT_IQ2_S:  return 82;
     case OCU_DT_IQ3_S:  return 110;
+    case OCU_DT_Q6_K:   return 210;
+    case OCU_DT_IQ4_XS: return 136;
+    case OCU_DT_IQ4_NL: return 18;
     case OCU_DT_NONE:   return 0;
     }
     return 0;
@@ -71,7 +79,10 @@ static inline size_t ocu_dtype_size(ocu_dtype dt)
 /* Values per block (1 for plain types, 0 when unknown). */
 static inline uint32_t ocu_dtype_block(ocu_dtype dt)
 {
-    if (dt == OCU_DT_Q4_K || dt == OCU_DT_Q5_K || dt == OCU_DT_IQ2_S || dt == OCU_DT_IQ3_S) return 256;
+    if (dt == OCU_DT_Q4_K || dt == OCU_DT_Q5_K || dt == OCU_DT_IQ2_S || dt == OCU_DT_IQ3_S || dt == OCU_DT_Q6_K ||
+        dt == OCU_DT_IQ4_XS)
+        return 256;
+    if (dt == OCU_DT_IQ4_NL) return 32;
     if (dt == OCU_DT_Q8_B32 || dt == OCU_DT_Q4_B32) return 32;
     return ocu_dtype_size(dt) ? 1u : 0u;
 }
@@ -112,8 +123,9 @@ typedef enum ocu_op {
                             C[idx[E+1+r], n] = sum_k A[r,k] dequant(W[e])[n,k] for r in
                             [idx[e], idx[e+1]); for IQ2_S / IQ3_S idx continues with the codebook
                             (1024 x 8 / 512 x 4 bytes).
-                            Dense q8 form (backend extension, three tensors): A f16 [M,K], W
-                            OCU_DT_Q8_B32 [N,K] (stride[0] in blocks), C F32 [M,N] (overwritten) */
+                            Dense quantised form (backend extension, three tensors): A f16 [M,K], W
+                            OCU_DT_Q8_B32, Q4_K, Q5_K, Q6_K, IQ4_XS or IQ4_NL [N,K] (stride[0] in blocks),
+                            C F32 [M,N] (overwritten) */
 } ocu_op;
 
 #define OCU_OP_COUNT 8u /* op values are below this */
@@ -243,6 +255,9 @@ static inline const char *ocu_dtype_name(ocu_dtype dt)
     case OCU_DT_Q5_K:   return "q5_k";
     case OCU_DT_IQ2_S:  return "iq2_s";
     case OCU_DT_IQ3_S:  return "iq3_s";
+    case OCU_DT_Q6_K:   return "q6_k";
+    case OCU_DT_IQ4_XS: return "iq4_xs";
+    case OCU_DT_IQ4_NL: return "iq4_nl";
     }
     return "unknown";
 }

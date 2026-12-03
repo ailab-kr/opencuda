@@ -22,6 +22,7 @@
 
 #include "cublas_v2.h"
 #include "cublasLt.h"
+#include "ocu_cublas_ext.h"
 #include "ocu_ops.h"
 #include "ocu_rt.h"
 
@@ -2511,14 +2512,26 @@ extern "C" cublasStatus_t ocublasGemmGroupedIQ3S(cublasHandle_t h, int E, int R,
     return grouped_qk(h, OCU_DT_IQ3_S, E, R, N, K, A, lda, W, w_expert_stride, idx, C, c_rows, ldc);
 }
 
-/* ---- OpenGPU extension: dense GEMM with q8 (GGML q8_0) weights ---- */
-extern "C" cublasStatus_t ocublasGemmQ8(cublasHandle_t h, int M, int N, int K, const void *A, int lda, const void *W,
-                                        long long ldw, float *C, int ldc)
+/* ---- OpenGPU extension: dense GEMM with GGML quantised weights (q8_0, Q4_K, Q5_K, Q6_K, IQ4_XS, IQ4_NL) ---- */
+extern "C" cublasStatus_t ocublasGemmQuant(cublasHandle_t h, ocublasQuantType type, int M, int N, int K, const void *A, int lda,
+                                           const void *W, long long ldw, float *C, int ldc)
 {
+    ocu_dtype wdt;
+    switch (type) {
+    case OCUBLAS_QUANT_Q8_0: wdt = OCU_DT_Q8_B32; break;
+    case OCUBLAS_QUANT_Q4_K: wdt = OCU_DT_Q4_K; break;
+    case OCUBLAS_QUANT_Q5_K: wdt = OCU_DT_Q5_K; break;
+    case OCUBLAS_QUANT_Q6_K: wdt = OCU_DT_Q6_K; break;
+    case OCUBLAS_QUANT_IQ4_XS: wdt = OCU_DT_IQ4_XS; break;
+    case OCUBLAS_QUANT_IQ4_NL: wdt = OCU_DT_IQ4_NL; break;
+    default: return CUBLAS_STATUS_INVALID_VALUE;
+    }
+    const int bv = (int)ocu_dtype_block(wdt);
     if (h == nullptr) return CUBLAS_STATUS_NOT_INITIALIZED;
     if (M <= 0 || N <= 0 || K <= 0 || lda < K || ldc < N || A == nullptr || W == nullptr || C == nullptr)
         return CUBLAS_STATUS_INVALID_VALUE;
-    if (K % 32 != 0 || ldw < K / 32) return K % 32 != 0 ? CUBLAS_STATUS_NOT_SUPPORTED : CUBLAS_STATUS_INVALID_VALUE;
+    if (K % bv != 0) return CUBLAS_STATUS_NOT_SUPPORTED;
+    if (ldw < K / bv) return CUBLAS_STATUS_INVALID_VALUE;
     const ocu_backend *b = ocu_rt_backend();
     const ocu_op_table *t = b != nullptr ? ocu_ops_of(b) : nullptr;
     ocu_device *dev = ocu_rt_device();
@@ -2531,7 +2544,7 @@ extern "C" cublasStatus_t ocublasGemmQ8(cublasHandle_t h, int M, int N, int K, c
     d.p.gemm.alpha = 1.0f;
     ocu_tensor_desc &a = d.tensors[0], &w = d.tensors[1], &c = d.tensors[2];
     a.dtype = OCU_DT_F16; a.rank = 2; a.shape[0] = M; a.shape[1] = K; a.stride[0] = lda; a.stride[1] = 1;
-    w.dtype = OCU_DT_Q8_B32; w.rank = 2; w.shape[0] = N; w.shape[1] = K; w.stride[0] = ldw; w.stride[1] = 1;
+    w.dtype = wdt; w.rank = 2; w.shape[0] = N; w.shape[1] = K; w.stride[0] = ldw; w.stride[1] = 1;
     c.dtype = OCU_DT_F32; c.rank = 2; c.shape[0] = M; c.shape[1] = N; c.stride[0] = ldc; c.stride[1] = 1;
     std::lock_guard<std::mutex> guard(h->plans_lock);
     op_submission s;
@@ -2546,4 +2559,10 @@ extern "C" cublasStatus_t ocublasGemmQ8(cublasHandle_t h, int M, int N, int K, c
     cudaError_t e = ocu_rt_submit(h->stream, op_execute, &s, &st);
     if (e != cudaSuccess) return from_cuda(e);
     return st == OCU_OK ? CUBLAS_STATUS_SUCCESS : CUBLAS_STATUS_NOT_SUPPORTED;
+}
+
+extern "C" cublasStatus_t ocublasGemmQ8(cublasHandle_t h, int M, int N, int K, const void *A, int lda, const void *W,
+                                        long long ldw, float *C, int ldc)
+{
+    return ocublasGemmQuant(h, OCUBLAS_QUANT_Q8_0, M, N, K, A, lda, W, ldw, C, ldc);
 }

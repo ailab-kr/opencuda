@@ -3010,11 +3010,12 @@ static const char k_iqmoe_src[] =
 #pragma GCC diagnostic push
 #pragma GCC diagnostic ignored "-Woverlength-strings"
 #endif
-/* Dense C[M, N] (f32) = A[M, K] (f16) * dequant(W)[N, K]^T, W in 34-byte q8 blocks (binary16 d, 32 x int8; GGML's
-   block_q8_0). Swapped like ocu_hgemm4s (the weights are DPAS's A operand): a work-group is 64 weight rows x 512
-   rows of A. Per k-stage of 64 the work-group dequantises its 64 x 64 weights once into local memory (double
-   buffered); each of its 16 sub-groups multiplies them with 32 rows of A read by 2D transposed block reads.
-   Arc Pro B70, M 512: N 8192 K 2048 264 us (the f16 GEMM alone 251, plus 100-150 us to dequantise first). */
+/* Dense C[M, N] (f32) = A[M, K] (f16) * dequant(W)[N, K]^T, W rows of GGML quantised blocks (QT: 8 q8_0, 4 Q4_K,
+   5 Q5_K, 6 Q6_K, 44 IQ4_XS, 40 IQ4_NL). Swapped like ocu_hgemm4s (the weights are DPAS's A operand): a work-group
+   is 64 weight rows x 512 rows of A. Per k-stage of 64 the work-group dequantises its 64 x 64 weights once into
+   local memory (double buffered); each of its 16 sub-groups multiplies them with 32 rows of A read by 2D
+   transposed block reads. Arc Pro B70, q8_0, M 512: N 8192 K 2048 264 us (the f16 GEMM alone 251, plus 100-150 us
+   to dequantise first). */
 static const char k_q8gemm_src[] =
     "#pragma OPENCL EXTENSION cl_khr_fp16 : enable\n"
     "#pragma OPENCL EXTENSION cl_intel_subgroups : enable\n"
@@ -3025,8 +3026,84 @@ static const char k_q8gemm_src[] =
     "#define SGM 16\n"
     "#define NT (16 * SGM)\n"
     "#define BK 64\n"
+    "#if QT == 8\n"
+    "#define BS 34\n"
+    "#define BV 32\n"
+    "#elif QT == 40\n"
+    "#define BS 18\n"
+    "#define BV 32\n"
+    "#elif QT == 4\n"
+    "#define BS 144\n"
+    "#define BV 256\n"
+    "#elif QT == 5\n"
+    "#define BS 176\n"
+    "#define BV 256\n"
+    "#elif QT == 6\n"
+    "#define BS 210\n"
+    "#define BV 256\n"
+    "#else\n"
+    "#define BS 136\n"
+    "#define BV 256\n"
+    "#endif\n"
+    "#if QT == 40 || QT == 44\n"
+    "constant char kv4[16] = {-127, -104, -83, -65, -49, -35, -22, -10, 1, 13, 25, 38, 53, 69, 89, 113};\n"
+    "#endif\n"
+    "// 16 bytes from a 2-byte aligned address\n"
+    "inline uchar16 ld16(global const uchar *p) { return as_uchar16(vload8(0, (global const ushort *)p)); }\n"
+    "// the 16 values k .. k+15 of the block row at blk (k: offset within the block, a multiple of 16)\n"
+    "inline half16 deq16(global const uchar *blk, int k)\n"
+    "{\n"
+    "    const float d = vload_half(0, (global const half *)blk);\n"
+    "#if QT == 8\n"
+    "    return convert_half16(convert_float16(as_char16(ld16(blk + 2 + k))) * d);\n"
+    "#elif QT == 40\n"
+    "    const uchar8 b0 = as_uchar8(vload4(0, (global const ushort *)(blk + 2)));\n"
+    "    const uchar8 b1 = as_uchar8(vload4(1, (global const ushort *)(blk + 2)));\n"
+    "    const uchar16 qs = (uchar16)(b0, b1);\n"
+    "    const uchar16 nib = k ? qs >> (uchar)4 : qs & (uchar)15;\n"
+    "    float16 v;\n"
+    "    for (int i = 0; i < 16; ++i) v[i] = kv4[nib[i]];\n"
+    "    return convert_half16(v * d);\n"
+    "#elif QT == 4 || QT == 5\n"
+    "    const int j = k >> 5, l0 = k & 16;\n"
+    "    global const uchar *sc = blk + 4;\n"
+    "    int s, m;\n"
+    "    if (j < 4) { s = sc[j] & 63; m = sc[j + 4] & 63; }\n"
+    "    else { s = (sc[j + 4] & 15) | ((sc[j - 4] >> 6) << 4); m = (sc[j + 4] >> 4) | ((sc[j] >> 6) << 4); }\n"
+    "    const float dmin = vload_half(1, (global const half *)blk);\n"
+    "#if QT == 4\n"
+    "    const uchar16 qs = vload16(0, blk + 16 + 32 * (j >> 1) + l0);\n"
+    "#else\n"
+    "    const uchar16 qs = vload16(0, blk + 48 + 32 * (j >> 1) + l0);\n"
+    "    const uchar16 qh = vload16(0, blk + 16 + l0);\n"
+    "#endif\n"
+    "    uchar16 q = (j & 1) ? qs >> (uchar)4 : qs & (uchar)15;\n"
+    "#if QT == 5\n"
+    "    q |= ((qh >> (uchar)j) & (uchar)1) << (uchar)4;\n"
+    "#endif\n"
+    "    return convert_half16(convert_float16(q) * (d * (float)s) - dmin * (float)m);\n"
+    "#elif QT == 6\n"
+    "    const int hf = k >> 7, qu = (k >> 5) & 3, l0 = k & 16;\n"
+    "    const uchar16 ql = ld16(blk + 64 * hf + 32 * (qu & 1) + l0);\n"
+    "    const uchar16 qh = ld16(blk + 128 + 32 * hf + l0);\n"
+    "    const char sc = ((global const char *)blk)[192 + 8 * hf + (l0 >> 4) + 2 * qu];\n"
+    "    const float dd = vload_half(0, (global const half *)(blk + 208));\n"
+    "    const uchar16 lo = (qu >> 1) ? ql >> (uchar)4 : ql & (uchar)15;\n"
+    "    const uchar16 q = lo | (((qh >> (uchar)(2 * qu)) & (uchar)3) << (uchar)4);\n"
+    "    return convert_half16((convert_float16(q) - 32.0f) * (dd * (float)sc));\n"
+    "#else /* IQ4_XS */\n"
+    "    const int ib = k >> 5;\n"
+    "    const uint sh = *(global const ushort *)(blk + 2);\n"
+    "    const int ls = ((blk[4 + (ib >> 1)] >> (4 * (ib & 1))) & 15) | (((sh >> (2 * ib)) & 3) << 4);\n"
+    "    const uchar16 qs = vload16(0, blk + 8 + 16 * ib);\n"
+    "    const uchar16 nib = (k & 16) ? qs >> (uchar)4 : qs & (uchar)15;\n"
+    "    float16 v;\n"
+    "    for (int i = 0; i < 16; ++i) v[i] = kv4[nib[i]];\n"
+    "    return convert_half16(v * (d * (float)(ls - 32)));\n"
+    "#endif\n"
+    "}\n"
     "__attribute__((intel_reqd_sub_group_size(16))) __attribute__((reqd_work_group_size(NT, 1, 1)))\n"
-    "kernel void ocu_q8_gemm(int M, int N, int K, global const ushort *A, int lda, global const uchar *W, long ldw,\n"
+    "kernel void ocu_qx_gemm(int M, int N, int K, global const ushort *A, int lda, global const uchar *W, long ldw,\n"
     "                        global float *C, int ldc)\n"
     "{\n"
     "    local ushort Ws[2][BK / 16][64][16];\n"
@@ -3035,15 +3112,11 @@ static const char k_q8gemm_src[] =
     "    const int wA = K * 2, pA = lda * 2;\n"
     "    float8 acc[8][2];\n"
     "    for (int i = 0; i < 8; ++i) { acc[i][0] = (float8)0.0f; acc[i][1] = (float8)0.0f; }\n"
-    "    // loader: work-item tid moves 16 k (k-group tid / 64) of weight row tid % 64\n"
     "    const int row = tid & 63, kq = tid >> 6;\n"
     "    global const uchar *Wr = W + (long)min(n0 + row, N - 1) * ldw;\n"
-    "    ushort8 q;\n"
-    "    half dd;\n"
-    "#define LOADW(k0) { const int kk = (k0) + 16 * kq; global const uchar *blk = Wr + (kk >> 5) * 34;\\\n"
-    "        dd = vload_half(0, (global const half *)blk); q = vload8(0, (global const ushort *)(blk + 2 + (kk & 16))); }\n"
-    "#define STOREW(buf) { const half16 h = convert_half16(as_char16(q)) * dd;\\\n"
-    "        vstore8(as_ushort8(h.lo), 0, &Ws[buf][kq][row][0]); vstore8(as_ushort8(h.hi), 0, &Ws[buf][kq][row][8]); }\n"
+    "    half16 h;\n"
+    "#define LOADW(k0) { const int kk = (k0) + 16 * kq; h = deq16(Wr + (kk / BV) * BS, kk % BV); }\n"
+    "#define STOREW(buf) { vstore8(as_ushort8(h.lo), 0, &Ws[buf][kq][row][0]); vstore8(as_ushort8(h.hi), 0, &Ws[buf][kq][row][8]); }\n"
     "    LOADW(0)\n"
     "    STOREW(0)\n"
     "    barrier(CLK_LOCAL_MEM_FENCE);\n"
@@ -3076,6 +3149,7 @@ static const char k_q8gemm_src[] =
     "        }\n"
     "    }\n"
     "}\n"
+    "\n"
 ;
 #if defined(__GNUC__)
 #pragma GCC diagnostic pop
@@ -3095,7 +3169,8 @@ typedef struct ocu_op_plan {
     int         bm, bn;     /* FP32 kernel tile (128 x 128 unless the shape is small) */
     int         qm;         /* OCU_OP_QMATMUL (NF4) plan */
     int         qg, E, R;   /* grouped QMATMUL plan: 4, 5 (Q4_K, Q5_K), 22, 21 (IQ2_S, IQ3_S), experts, rows of A;
-                               8: the dense q8 form (M, N, K, wstride = bytes per weight row) */
+                               8: the dense quantised form (M, N, K, wstride = bytes per weight row, qt) */
+    int         qt;         /* dense quantised form: the kernel's QT (8, 4, 5, 6, 44, 40) */
     long        wstride;    /* bytes from one expert's weights to the next */
     void       *part;       /* S x M x N partial sums when S > 1 */
     cl_kernel   reduce;
@@ -3103,7 +3178,7 @@ typedef struct ocu_op_plan {
 } ocl_gemm_plan;
 
 static pthread_mutex_t ops_lock = PTHREAD_MUTEX_INITIALIZER;
-typedef struct { ocu_device *dev; cl_kernel k[4]; cl_kernel kp[4]; cl_kernel kt[4][4][4][2]; cl_kernel reduce; int state; int xmx; cl_kernel hk[2][3][4][2]; cl_kernel hk4[2][3][4][2]; cl_kernel nf4; int blk; cl_kernel q4kmoe[2]; cl_kernel iqmoe[2]; cl_kernel q8g; } ocl_ops_dev; /* state: 0 new, 1 ok, -1 no */
+typedef struct { ocu_device *dev; cl_kernel k[4]; cl_kernel kp[4]; cl_kernel kt[4][4][4][2]; cl_kernel reduce; int state; int xmx; cl_kernel hk[2][3][4][2]; cl_kernel hk4[2][3][4][2]; cl_kernel nf4; int blk; cl_kernel q4kmoe[2]; cl_kernel iqmoe[2]; cl_kernel qxg[6]; } ocl_ops_dev; /* state: 0 new, 1 ok, -1 no */
 static ocl_ops_dev ops_devs[16];
 
 static int ops_enabled(ocu_device *d)
@@ -3433,11 +3508,24 @@ static cl_kernel q4kmoe_kernel(ocu_device *d, ocl_ops_dev *o, int qt)
     return k;
 }
 
-/* Dense q8 OCU_OP_QMATMUL (three tensors): A f16 [M, K] (row stride lda), W OCU_DT_Q8_B32 [N, K] (stride[0] blocks
-   per row), C F32 [M, N] (row stride ldc), overwritten. K % 64 == 0. */
+/* Dense quantised OCU_OP_QMATMUL (three tensors): A f16 [M, K] (row stride lda), W [N, K] in OCU_DT_Q8_B32, Q4_K,
+   Q5_K, Q6_K, IQ4_XS or IQ4_NL blocks (stride[0] blocks per row), C F32 [M, N] (row stride ldc), overwritten.
+   K % 64 == 0 and a whole number of blocks. */
+static int qd_qt(ocu_dtype dt)
+{
+    switch ((int)dt) {
+    case OCU_DT_Q8_B32: return 8;
+    case OCU_DT_Q4_K: return 4;
+    case OCU_DT_Q5_K: return 5;
+    case OCU_DT_Q6_K: return 6;
+    case OCU_DT_IQ4_XS: return 44;
+    case OCU_DT_IQ4_NL: return 40;
+    default: return 0;
+    }
+}
 static int q8_desc(const ocu_op_desc *d)
 {
-    return d != NULL && d->op == OCU_OP_QMATMUL && d->num_tensors == 3 && d->tensors[1].dtype == OCU_DT_Q8_B32;
+    return d != NULL && d->op == OCU_OP_QMATMUL && d->num_tensors == 3 && qd_qt(d->tensors[1].dtype) != 0;
 }
 static ocu_status q8_shape(const ocu_op_desc *d, ocl_gemm_plan *p)
 {
@@ -3445,37 +3533,42 @@ static ocu_status q8_shape(const ocu_op_desc *d, ocl_gemm_plan *p)
     const ocu_tensor_desc *a = &d->tensors[0], *w = &d->tensors[1], *c = &d->tensors[2];
     if (a->dtype != OCU_DT_F16 || c->dtype != OCU_DT_F32 || a->rank != 2 || w->rank != 2 || c->rank != 2)
         return OCU_ERR_NOT_SUPPORTED;
-    const long M = a->shape[0], K = a->shape[1], N = w->shape[0];
-    if (M <= 0 || N <= 0 || K < 64 || K % 64 != 0 || w->shape[1] != K || c->shape[0] != M || c->shape[1] != N ||
-        M > 0x7fffffffL || K > 0x3fffffffL)
+    const long M = a->shape[0], K = a->shape[1], N = w->shape[0], bv = (long)ocu_dtype_block(w->dtype);
+    if (M <= 0 || N <= 0 || K < 64 || K % 64 != 0 || K % bv != 0 || w->shape[1] != K || c->shape[0] != M ||
+        c->shape[1] != N || M > 0x7fffffffL || K > 0x3fffffffL)
         return OCU_ERR_NOT_SUPPORTED;
     if (a->stride[1] != 1 || a->stride[0] < K || a->stride[0] % 8 != 0 || a->stride[0] > 0x3fffffffL ||
-        w->stride[1] != 1 || w->stride[0] < K / 32 || c->stride[1] != 1 || c->stride[0] < N || c->stride[0] > 0x7fffffffL)
+        w->stride[1] != 1 || w->stride[0] < K / bv || c->stride[1] != 1 || c->stride[0] < N || c->stride[0] > 0x7fffffffL)
         return OCU_ERR_NOT_SUPPORTED;
     memset(p, 0, sizeof *p);
     p->qg = 8;
+    p->qt = qd_qt(w->dtype);
     p->M = (int)M; p->N = (int)N; p->K = (int)K; p->batch = 1;
     p->lda = a->stride[0]; p->ldc = c->stride[0];
-    p->wstride = (long)w->stride[0] * 34;
+    p->wstride = (long)w->stride[0] * (long)ocu_dtype_size(w->dtype);
+    p->E = (int)ocu_dtype_size(w->dtype);   /* bytes per block */
+    p->R = (int)bv;                         /* values per block */
     p->in = OCU_DT_F16; p->out = OCU_DT_F32;
     return OCU_OK;
 }
-static cl_kernel q8gemm_kernel(ocu_device *d, ocl_ops_dev *o)
+static cl_kernel q8gemm_kernel(ocu_device *d, ocl_ops_dev *o, int qt)
 {
-    if (o->q8g != NULL) return o->q8g;
+    const int slot = qt == 8 ? 0 : qt == 4 ? 1 : qt == 5 ? 2 : qt == 6 ? 3 : qt == 44 ? 4 : 5;
+    if (o->qxg[slot] != NULL) return o->qxg[slot];
     const ocl_api *a = ocl_load();
     cl_int err = CL_SUCCESS;
     const char *src = k_q8gemm_src;
     cl_program prog = a->CreateProgramWithSource(d->ctx, 1, &src, NULL, &err);
     if (prog == NULL) return NULL;
-    err = a->BuildProgram(prog, 1, &d->entry->device, "-cl-std=CL3.0 -cl-intel-256-GRF-per-thread", NULL, NULL);
-    cl_kernel k = err == CL_SUCCESS ? a->CreateKernel(prog, "ocu_q8_gemm", &err) : NULL;
-    if (k == NULL && verbose()) fprintf(stderr, "ocu opencl: the q8 GEMM does not build here (%d)\n", (int)err);
+    char opts[96];
+    snprintf(opts, sizeof opts, "-cl-std=CL3.0 -cl-intel-256-GRF-per-thread -DQT=%d", qt);
+    err = a->BuildProgram(prog, 1, &d->entry->device, opts, NULL, NULL);
+    cl_kernel k = err == CL_SUCCESS ? a->CreateKernel(prog, "ocu_qx_gemm", &err) : NULL;
+    if (k == NULL && verbose()) fprintf(stderr, "ocu opencl: the quantised GEMM (QT %d) does not build here (%d)\n", qt, (int)err);
     a->ReleaseProgram(prog);
-    o->q8g = k;
+    o->qxg[slot] = k;
     return k;
 }
-
 static ocu_status ops_query(ocu_device *dev, const ocu_op_desc *d, ocu_op_caps *caps)
 {
     if (qg_desc(d) || q8_desc(d)) {
@@ -3528,7 +3621,7 @@ static ocu_status ops_plan(ocu_device *dev, const ocu_op_desc *d, ocu_op_plan **
         if (st != OCU_OK) return st;
         pthread_mutex_lock(&ops_lock);
         ocl_ops_dev *o = ops_dev(dev);
-        cl_kernel k = o == NULL || !xmx_enabled(dev) ? NULL : p.qg == 8 ? q8gemm_kernel(dev, o) : q4kmoe_kernel(dev, o, p.qg);
+        cl_kernel k = o == NULL || !xmx_enabled(dev) ? NULL : p.qg == 8 ? q8gemm_kernel(dev, o, p.qt) : q4kmoe_kernel(dev, o, p.qg);
         pthread_mutex_unlock(&ops_lock);
         if (k == NULL) return OCU_ERR_NOT_SUPPORTED;
         ocl_gemm_plan *pl = malloc(sizeof *pl);
@@ -3537,7 +3630,9 @@ static ocu_status ops_plan(ocu_device *dev, const ocu_op_desc *d, ocu_op_plan **
         pl->dev = dev;
         pl->k = k;
         if (pl->qg == 8)
-            snprintf(pl->name, sizeof pl->name, "ocu_q8_gemm(xmx) M%d N%d K%d", pl->M, pl->N, pl->K);
+            snprintf(pl->name, sizeof pl->name, "ocu_qx_gemm(xmx %s) M%d N%d K%d",
+                     pl->qt == 8 ? "q8_0" : pl->qt == 4 ? "q4_K" : pl->qt == 5 ? "q5_K" : pl->qt == 6 ? "q6_K" : pl->qt == 44 ? "iq4_xs" : "iq4_nl",
+                     pl->M, pl->N, pl->K);
         else
             snprintf(pl->name, sizeof pl->name, pl->qg > 5 ? "ocu_iq%d_moe(xmx) E%d R%d N%d K%d" : "ocu_q%dk_moe(xmx) E%d R%d N%d K%d",
                      pl->qg > 5 ? (pl->qg == 22 ? 2 : 3) : pl->qg, pl->E, pl->R, pl->N, pl->K);
@@ -3710,11 +3805,11 @@ static ocu_status ops_execute(ocu_op_plan *pl, ocu_queue *q, const ocu_tensor *t
         ocu_device *d = pl->dev;
         if (q != NULL && q->dev != d) return OCU_ERR_INVALID_HANDLE;
         if (!table_has(d, t[0].data, ((size_t)(pl->M - 1) * pl->lda + pl->K) * 2) ||
-            !table_has(d, t[1].data, (size_t)(pl->N - 1) * pl->wstride + (size_t)(pl->K / 32) * 34) ||
+            !table_has(d, t[1].data, (size_t)(pl->N - 1) * pl->wstride + (size_t)(pl->K / pl->R) * pl->E) ||
             !table_has(d, t[2].data, ((size_t)(pl->M - 1) * pl->ldc + pl->N) * 4))
             return OCU_ERR_NOT_SUPPORTED;
         /* 2D block reads of A: 64-byte aligned base, row pitch a multiple of 16 bytes; weights by 2-byte loads */
-        if (((uintptr_t)t[0].data & 63) != 0 || (pl->lda * 2) % 16 != 0 || ((uintptr_t)t[1].data & 1) != 0)
+        if (((uintptr_t)t[0].data & 63) != 0 || (pl->lda * 2) % 16 != 0 || ((uintptr_t)t[1].data & 1) != 0 || pl->wstride % 2 != 0)
             return OCU_ERR_NOT_SUPPORTED;
         ocu_queue *queue = q != NULL ? q : d->sync_q;
         const ocl_api *a = ocl_load();

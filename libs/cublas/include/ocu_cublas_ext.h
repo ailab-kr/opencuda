@@ -63,6 +63,15 @@ cublasStatus_t ocublasGemmGroupedIQ3S(cublasHandle_t handle, int E, int R, int N
 #define OCU_CUBLAS_HAVE_Q8_GEMM 1
 cublasStatus_t ocublasGemmQ8(cublasHandle_t handle, int M, int N, int K, const void *A, int lda, const void *W,
                              long long ldw, float *C, int ldc);
+/* The same with other GGML block formats (block_q4_K, block_q5_K, block_q6_K, block_iq4_xs: 256 values;
+   block_q8_0, block_iq4_nl: 32 values); ldw counts blocks. K a multiple of 64 and of the block. */
+typedef enum {
+    OCUBLAS_QUANT_Q8_0 = 0, OCUBLAS_QUANT_Q4_K = 1, OCUBLAS_QUANT_Q5_K = 2, OCUBLAS_QUANT_Q6_K = 3,
+    OCUBLAS_QUANT_IQ4_XS = 4, OCUBLAS_QUANT_IQ4_NL = 5
+} ocublasQuantType;
+#define OCU_CUBLAS_HAVE_QUANT_GEMM 1
+cublasStatus_t ocublasGemmQuant(cublasHandle_t handle, ocublasQuantType type, int M, int N, int K, const void *A, int lda,
+                                const void *W, long long ldw, float *C, int ldc);
 #ifdef __cplusplus
 }
 #endif
