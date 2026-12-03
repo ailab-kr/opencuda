@@ -23,28 +23,69 @@ static __global__ void ocu_moe_grid(const int type, int * dst) {
     }
 }
 #endif
+// rows per expert: a histogram per block in local memory, then one global add per expert and block (E <= 1024)
 static __global__ void ocu_moe_count(const int32_t * ids, const int si1, const int n_tokens, const int n_used, const int E, int * cnt) {
+    __shared__ int h[1024];
+    for (int e = threadIdx.x; e < E; e += blockDim.x) {
+        h[e] = 0;
+    }
+    __syncthreads();
+    const int i = blockIdx.x*blockDim.x + threadIdx.x;
+    if (i < n_tokens*n_used) {
+        const int e = ids[(i / n_used)*si1 + i % n_used];
+        if (e >= 0 && e < E) {
+            atomicAdd(&h[e], 1);
+        }
+    }
+    __syncthreads();
+    for (int e = threadIdx.x; e < E; e += blockDim.x) {
+        if (h[e] != 0) {
+            atomicAdd(&cnt[e], h[e]);
+        }
+    }
+}
+// bounds idx[0..E] and a write cursor per expert (cnt, reused): one block of 1024 threads, a scan in local memory
+static __global__ void ocu_moe_scan(int * cnt, const int E, int * idx) {
+    __shared__ int s[1024];
+    const int t = threadIdx.x;
+    const int c = t < E ? cnt[t] : 0;
+    s[t] = c;
+    __syncthreads();
+    for (int off = 1; off < 1024; off <<= 1) {
+        const int v = t >= off ? s[t - off] : 0;
+        __syncthreads();
+        s[t] += v;
+        __syncthreads();
+    }
+    if (t < E) {
+        cnt[t]     = s[t] - c;
+        idx[t + 1] = s[t];
+    }
+    if (t == 0) {
+        idx[0] = 0;
+    }
+}
+// each (token, slot) to a row of its expert: the output row (idx after the bounds) and the src1 row (rows1)
+static __global__ void ocu_moe_scatter(const int32_t * ids, const int si1, const int sis1, const int ne11, const int n_tokens,
+        const int n_used, const int E, int * cursor, int * dst_row, int * rows1) {
     const int i = blockIdx.x*blockDim.x + threadIdx.x;
     if (i >= n_tokens*n_used) {
         return;
     }
-    const int e = ids[(i / n_used)*si1 + i % n_used];
+    const int t = i / n_used, k = i % n_used;
+    const int e = ids[t*si1 + k];
     if (e >= 0 && e < E) {
-        atomicAdd(&cnt[e], 1);
+        const int pos = atomicAdd(&cursor[e], 1);
+        dst_row[pos] = t*n_used + k;
+        rows1[pos]   = t*sis1 + k % ne11;
     }
 }
-static __global__ void ocu_moe_scan(const int * cnt, const int E, int * idx) {
-    if (blockIdx.x == 0 && threadIdx.x == 0) {
-        int s = 0;
-        idx[0] = 0;
-        for (int e = 0; e < E; ++e) {
-            s += cnt[e];
-            idx[e + 1] = s;
-        }
-    }
-}
-static __global__ void ocu_moe_gather(const float * src1, const int32_t * ids_src1, const int64_t s11, const int K, const int lda, half * A) {
+static __global__ void ocu_moe_gather(const float * src1, const int32_t * ids_src1, const int64_t s11, const int K, const int lda, half * A,
+        const int * n_rows) {
     const int c = blockIdx.x;
+    if (c >= *n_rows) {
+        return;
+    }
     const float * x = src1 + (int64_t) ids_src1[c]*s11;
     for (int k = threadIdx.x; k < K; k += blockDim.x) {
         A[(int64_t) c*lda + k] = __float2half(x[k]);
@@ -67,13 +108,10 @@ new = old + r'''
 #if defined(GGML_OCU_GROUPED_IQ)
     ocu_iq = src0->type == GGML_TYPE_IQ2_S || src0->type == GGML_TYPE_IQ3_S;
 #endif
-    if ((src0->type == GGML_TYPE_Q4_K || src0->type == GGML_TYPE_Q5_K || ocu_iq) && !fusion && src1->type == GGML_TYPE_F32 && ne_get_rows >= 64 && ne00 % 256 == 0 &&
+    if ((src0->type == GGML_TYPE_Q4_K || src0->type == GGML_TYPE_Q5_K || ocu_iq) && !fusion && src1->type == GGML_TYPE_F32 && ne_get_rows >= 64 && ne00 % 256 == 0 && ne02 <= 1024 &&
         nb2 == ne1*nb1 && getenv("GGML_OCU_NO_GROUPED") == nullptr) {
         const int si1  = ids->nb[1] / ggml_element_size(ids);
         const int sis1 = nb12 / nb11;
-        ggml_cuda_launch_mm_ids_helper((const int32_t *) ids->data, ids_src1.get(), ids_dst.get(), tile_spec.get(),
-            ne02, ne12, n_expert_used, ne11, J_best, si1, sis1, /*write_inverse =*/ false, stream);
-        CUDA_CHECK(cudaGetLastError());
         const int R   = (int) ne_get_rows;
         const int E   = (int) ne02;
         const int lda = (int) GGML_PAD(ne00, 64);
@@ -81,16 +119,18 @@ new = old + r'''
         const int grid_words = src0->type == GGML_TYPE_IQ2_S ? 2048 : src0->type == GGML_TYPE_IQ3_S ? 512 : 0;
         ggml_cuda_pool_alloc<int> idx(ctx.pool(), E + 1 + R + grid_words);
         ggml_cuda_pool_alloc<half> A(ctx.pool(), (size_t) R*lda);
+        ggml_cuda_pool_alloc<int> rows1(ctx.pool(), R);
         CUDA_CHECK(cudaMemsetAsync(cnt.get(), 0, E*sizeof(int), stream));
         ocu_moe_count<<<(R + 255)/256, 256, 0, stream>>>((const int32_t *) ids->data, si1, (int) ne12, (int) n_expert_used, E, cnt.get());
-        ocu_moe_scan<<<1, 1, 0, stream>>>(cnt.get(), E, idx.get());
-        CUDA_CHECK(cudaMemcpyAsync(idx.get() + E + 1, ids_dst.get(), R*sizeof(int), cudaMemcpyDeviceToDevice, stream));
+        ocu_moe_scan<<<1, 1024, 0, stream>>>(cnt.get(), E, idx.get());
+        ocu_moe_scatter<<<(R + 255)/256, 256, 0, stream>>>((const int32_t *) ids->data, si1, sis1, (int) ne11, (int) ne12, (int) n_expert_used, E,
+            cnt.get(), idx.get() + E + 1, rows1.get());
 #if defined(GGML_OCU_GROUPED_IQ)
         if (grid_words) {
             ocu_moe_grid<<<4, 256, 0, stream>>>((int) src0->type, idx.get() + E + 1 + R);
         }
 #endif
-        ocu_moe_gather<<<R, 256, 0, stream>>>((const float *) src1->data, ids_src1.get(), nb11/sizeof(float), (int) ne00, lda, A.get());
+        ocu_moe_gather<<<R, 256, 0, stream>>>((const float *) src1->data, rows1.get(), nb11/sizeof(float), (int) ne00, lda, A.get(), idx.get() + E);
         CUDA_CHECK(cudaGetLastError());
         cublasHandle_t h = ctx.cublas_handle();
         CUBLAS_CHECK(cublasSetStream(h, stream));

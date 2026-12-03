@@ -1,0 +1,229 @@
+diff --git a/backends/interface/ocu_ops.h b/backends/interface/ocu_ops.h
+index 23e599d..6ed51b6 100644
+--- a/backends/interface/ocu_ops.h
++++ b/backends/interface/ocu_ops.h
+@@ -117,7 +117,7 @@ typedef enum ocu_op {
+     OCU_OP_QMATMUL  = 7  /* A, W, absmax, C: C = A dequant(W)^T + beta C, W in bitsandbytes'
+                             NF4 (block 64); A bf16 [M,K], W I8 [N,K/2], absmax F32 [N,K/64],
+                             C F32 [M,N]; p.gemm.beta (optional in v1).
+-                            Grouped form (backend extension, W dtype OCU_DT_Q4_K, Q5_K, IQ2_S or IQ3_S): A f16 [R,K],
++                            Grouped form (backend extension, W dtype OCU_DT_Q4_K, Q5_K, Q6_K, IQ2_S or IQ3_S): A f16 [R,K],
+                             W [E,N,K] (strides in blocks), idx I32 [E+1+R] = row bounds per
+                             expert then each row's output row, C F32 [*,N]:
+                             C[idx[E+1+r], n] = sum_k A[r,k] dequant(W[e])[n,k] for r in
+diff --git a/backends/opencl/ocl_backend.c b/backends/opencl/ocl_backend.c
+index 9be2a04..ac0226a 100644
+--- a/backends/opencl/ocl_backend.c
++++ b/backends/opencl/ocl_backend.c
+@@ -2919,6 +2919,8 @@ static const char k_iqmoe_src[] =
+     "#pragma OPENCL EXTENSION cl_intel_subgroup_2d_block_io : enable\n"
+     "#if QT == 22\n"
+     "#define QBLK 82\n"
++    "#elif QT == 6\n"
++    "#define QBLK 210\n"
+     "#else\n"
+     "#define QBLK 110\n"
+     "#endif\n"
+@@ -2969,6 +2971,20 @@ static const char k_iqmoe_src[] =
+     "                    const uint gi = blk[2 + 4 * ib32 + l] | ((qh << (8 - 2 * l)) & 0x300u);\n"
+     "                    ocu_g8(grid[2 * gi], grid[2 * gi + 1], blk[2 + 32 + 4 * ib32 + l], sc, t + 4 * g);\n"
+     "                }\n"
++    "#elif QT == 6\n"
++    "                // Q6_K: ql[128] low 4 bits, qh[64] high 2 bits, 16 int8 scales, d at 208 (GGML dequantize_row_q6_K)\n"
++    "                const int hf = st >> 3, qu = (st >> 1) & 3, lo16 = (st & 1) * 16;\n"
++    "                const half sc = (half)(vload_half(0, (global const half *)(blk + 208)) *\n"
++    "                                       (float)((global const char *)blk)[192 + 8 * hf + (lo16 >> 4) + 2 * qu]);\n"
++    "                // 16 bytes of ql and of qh by 2-byte loads (blocks are 2-byte aligned), then vector operations\n"
++    "                const uchar16 qlv = as_uchar16(vload8(0, (global const ushort *)(blk + 64 * hf + 32 * (qu & 1) + lo16)));\n"
++    "                const uchar16 qhv = as_uchar16(vload8(0, (global const ushort *)(blk + 128 + 32 * hf + lo16)));\n"
++    "                const uchar16 lo = (qu >> 1) ? qlv >> (uchar)4 : qlv & (uchar)15;\n"
++    "                const uchar16 q = lo | (((qhv >> (uchar)(2 * qu)) & (uchar)3) << (uchar)4);\n"
++    "                // 1024 + q is exact in binary16; minus 1056 gives q - 32\n"
++    "                const half16 v = (as_half16(convert_ushort16(q) | (ushort)0x6400) - (half)1056.0h) * sc;\n"
++    "                const uint8 tv = as_uint8(v);\n"
++    "                t[0] = tv.s0; t[1] = tv.s1; t[2] = tv.s2; t[3] = tv.s3; t[4] = tv.s4; t[5] = tv.s5; t[6] = tv.s6; t[7] = tv.s7;\n"
+     "#else\n"
+     "                // IQ3_S: qs[64], qh[8], signs[32], scales[4] (two 4-bit per pair of sub-blocks)\n"
+     "                const uint scb = blk[106 + ib32 / 2];\n"
+@@ -3170,7 +3186,7 @@ typedef struct ocu_op_plan {
+     int         sgm4, sgn4; /* its sub-group grid */
+     int         bm, bn;     /* FP32 kernel tile (128 x 128 unless the shape is small) */
+     int         qm;         /* OCU_OP_QMATMUL (NF4) plan */
+-    int         qg, E, R;   /* grouped QMATMUL plan: 4, 5 (Q4_K, Q5_K), 22, 21 (IQ2_S, IQ3_S), experts, rows of A;
++    int         qg, E, R;   /* grouped QMATMUL plan: 4, 5 (Q4_K, Q5_K), 6 (Q6_K), 22, 21 (IQ2_S, IQ3_S), experts, rows of A;
+                                8: the dense quantised form (M, N, K, wstride = bytes per weight row, qt) */
+     int         qt;         /* dense quantised form: the kernel's QT (8, 4, 5, 6, 44, 40) */
+     long        wstride;    /* bytes from one expert's weights to the next */
+@@ -3180,7 +3196,7 @@ typedef struct ocu_op_plan {
+ } ocl_gemm_plan;
+ 
+ static pthread_mutex_t ops_lock = PTHREAD_MUTEX_INITIALIZER;
+-typedef struct { ocu_device *dev; cl_kernel k[4]; cl_kernel kp[4]; cl_kernel kt[4][4][4][2]; cl_kernel reduce; int state; int xmx; cl_kernel hk[2][3][4][2]; cl_kernel hk4[2][3][4][2]; cl_kernel nf4; int blk; cl_kernel q4kmoe[2]; cl_kernel iqmoe[2]; cl_kernel qxg[6]; } ocl_ops_dev; /* state: 0 new, 1 ok, -1 no */
++typedef struct { ocu_device *dev; cl_kernel k[4]; cl_kernel kp[4]; cl_kernel kt[4][4][4][2]; cl_kernel reduce; int state; int xmx; cl_kernel hk[2][3][4][2]; cl_kernel hk4[2][3][4][2]; cl_kernel nf4; int blk; cl_kernel q4kmoe[2]; cl_kernel iqmoe[3]; cl_kernel qxg[6]; } ocl_ops_dev; /* state: 0 new, 1 ok, -1 no */
+ static ocl_ops_dev ops_devs[16];
+ 
+ static int ops_enabled(ocu_device *d)
+@@ -3464,7 +3480,7 @@ static int qg_desc(const ocu_op_desc *d)
+ {
+     return d != NULL && d->op == OCU_OP_QMATMUL && d->num_tensors == 4 &&
+            (d->tensors[1].dtype == OCU_DT_Q4_K || d->tensors[1].dtype == OCU_DT_Q5_K || d->tensors[1].dtype == OCU_DT_IQ2_S ||
+-            d->tensors[1].dtype == OCU_DT_IQ3_S);
++            d->tensors[1].dtype == OCU_DT_IQ3_S || d->tensors[1].dtype == OCU_DT_Q6_K);
+ }
+ static ocu_status qg_shape(const ocu_op_desc *d, ocl_gemm_plan *p)
+ {
+@@ -3482,7 +3498,7 @@ static ocu_status qg_shape(const ocu_op_desc *d, ocl_gemm_plan *p)
+         a->stride[0] > 0x7fffffffL / 2)
+         return OCU_ERR_NOT_SUPPORTED;
+     memset(p, 0, sizeof *p);
+-    p->qg = w->dtype == OCU_DT_Q5_K ? 5 : w->dtype == OCU_DT_IQ2_S ? 22 : w->dtype == OCU_DT_IQ3_S ? 21 : 4;
++    p->qg = w->dtype == OCU_DT_Q5_K ? 5 : w->dtype == OCU_DT_IQ2_S ? 22 : w->dtype == OCU_DT_IQ3_S ? 21 : w->dtype == OCU_DT_Q6_K ? 6 : 4;
+     p->E = (int)E; p->R = (int)R; p->N = (int)N; p->K = (int)K; p->batch = 1;
+     p->lda = a->stride[0]; p->ldc = c->stride[0];
+     p->wstride = (long)w->stride[0] * (long)ocu_dtype_size(w->dtype);
+@@ -3492,8 +3508,8 @@ static ocu_status qg_shape(const ocu_op_desc *d, ocl_gemm_plan *p)
+ }
+ static cl_kernel q4kmoe_kernel(ocu_device *d, ocl_ops_dev *o, int qt)
+ {
+-    const int iq = qt == 21 || qt == 22;
+-    cl_kernel *slot = iq ? &o->iqmoe[qt == 22] : &o->q4kmoe[qt == 5];
++    const int iq = qt == 21 || qt == 22 || qt == 6;   /* the byte-load kernel: IQ2_S, IQ3_S, Q6_K */
++    cl_kernel *slot = iq ? &o->iqmoe[qt == 22 ? 1 : qt == 6 ? 2 : 0] : &o->q4kmoe[qt == 5];
+     if (*slot != NULL) return *slot;
+     const ocl_api *a = ocl_load();
+     cl_int err = CL_SUCCESS;
+@@ -3655,8 +3671,8 @@ static ocu_status ops_plan(ocu_device *dev, const ocu_op_desc *d, ocu_op_plan **
+                      pl->qt == 8 ? "q8_0" : pl->qt == 4 ? "q4_K" : pl->qt == 5 ? "q5_K" : pl->qt == 6 ? "q6_K" : pl->qt == 44 ? "iq4_xs" : "iq4_nl",
+                      pl->M, pl->N, pl->K, pl->S);
+         } else
+-            snprintf(pl->name, sizeof pl->name, pl->qg > 5 ? "ocu_iq%d_moe(xmx) E%d R%d N%d K%d" : "ocu_q%dk_moe(xmx) E%d R%d N%d K%d",
+-                     pl->qg > 5 ? (pl->qg == 22 ? 2 : 3) : pl->qg, pl->E, pl->R, pl->N, pl->K);
++            snprintf(pl->name, sizeof pl->name, pl->qg > 6 ? "ocu_iq%d_moe(xmx) E%d R%d N%d K%d" : "ocu_q%dk_moe(xmx) E%d R%d N%d K%d",
++                     pl->qg > 6 ? (pl->qg == 22 ? 2 : 3) : pl->qg, pl->E, pl->R, pl->N, pl->K);
+         *out = pl;
+         return OCU_OK;
+     }
+@@ -3880,7 +3896,7 @@ static ocu_status ops_execute(ocu_op_plan *pl, ocu_queue *q, const ocu_tensor *t
+         ocu_device *d = pl->dev;
+         if (q != NULL && q->dev != d) return OCU_ERR_INVALID_HANDLE;
+         /* every byte the kernel can touch is in this backend's allocations */
+-        const size_t bsz = pl->qg == 5 ? 176 : pl->qg == 22 ? 82 : pl->qg == 21 ? 110 : 144;
++        const size_t bsz = pl->qg == 5 ? 176 : pl->qg == 22 ? 82 : pl->qg == 21 ? 110 : pl->qg == 6 ? 210 : 144;
+         const size_t grid_words = pl->qg == 22 ? 2048 : pl->qg == 21 ? 512 : 0;
+         if (!table_has(d, t[0].data, (size_t)pl->R * pl->lda * 2) || !table_has(d, t[2].data, (size_t)(pl->E + 1 + pl->R + grid_words) * 4) ||
+             !table_has(d, t[1].data, (size_t)(pl->E - 1) * pl->wstride + (size_t)pl->N * (pl->K / 256) * bsz) ||
+@@ -3889,7 +3905,7 @@ static ocu_status ops_execute(ocu_op_plan *pl, ocu_queue *q, const ocu_tensor *t
+         /* 2D block reads of A: 64-byte aligned base, row pitch a multiple of 16 bytes */
+         /* K-quant weights by 16-byte loads (IQ types: byte loads, any alignment) */
+         if (((uintptr_t)t[0].data & 63) != 0 || (pl->lda * 2) % 16 != 0 ||
+-            (pl->qg <= 5 && (((uintptr_t)t[1].data & 15) != 0 || pl->wstride % 16 != 0)))
++            ((pl->qg == 4 || pl->qg == 5) && (((uintptr_t)t[1].data & 15) != 0 || pl->wstride % 16 != 0)))
+             return OCU_ERR_NOT_SUPPORTED;
+         ocu_queue *queue = q != NULL ? q : d->sync_q;
+         const ocl_api *a = ocl_load();
+diff --git a/libs/cublas/cublas.cu b/libs/cublas/cublas.cu
+index 6e46c2c..94c0c95 100644
+--- a/libs/cublas/cublas.cu
++++ b/libs/cublas/cublas.cu
+@@ -2498,6 +2498,13 @@ cublasStatus_t cublasDotcEx(cublasHandle_t handle, int n, const void *x, cudaDat
+ 
+ } /* extern "C" */
+ 
++extern "C" cublasStatus_t ocublasGemmGroupedQ6K(cublasHandle_t h, int E, int R, int N, int K, const void *A, int lda,
++                                                const void *W, long long w_expert_stride, const int *idx, float *C,
++                                                int c_rows, int ldc)
++{
++    return grouped_qk(h, OCU_DT_Q6_K, E, R, N, K, A, lda, W, w_expert_stride, idx, C, c_rows, ldc);
++}
++
+ extern "C" cublasStatus_t ocublasGemmGroupedIQ2S(cublasHandle_t h, int E, int R, int N, int K, const void *A, int lda,
+                                                  const void *W, long long w_expert_stride, const int *idx, float *C,
+                                                  int c_rows, int ldc)
+diff --git a/libs/cublas/include/ocu_cublas_ext.h b/libs/cublas/include/ocu_cublas_ext.h
+index 5644199..4507673 100644
+--- a/libs/cublas/include/ocu_cublas_ext.h
++++ b/libs/cublas/include/ocu_cublas_ext.h
+@@ -44,6 +44,11 @@ cublasStatus_t ocublasGemmGroupedQ4K(cublasHandle_t handle, int E, int R, int N,
+ cublasStatus_t ocublasGemmGroupedQ5K(cublasHandle_t handle, int E, int R, int N, int K, const void *A, int lda,
+                                      const void *W, long long w_expert_stride, const int *idx, float *C,
+                                      int c_rows, int ldc);
++/* The same with GGML Q6_K weights (210-byte blocks, 2-byte aligned: GGML's block_q6_K). */
++#define OCU_CUBLAS_HAVE_GROUPED_Q6K_GEMM 1
++cublasStatus_t ocublasGemmGroupedQ6K(cublasHandle_t handle, int E, int R, int N, int K, const void *A, int lda,
++                                     const void *W, long long w_expert_stride, const int *idx, float *C,
++                                     int c_rows, int ldc);
+ /* The same with GGML IQ2_S (82-byte blocks) / IQ3_S (110-byte blocks) weights. Their values come from GGML's
+    codebooks, which the caller appends to idx: idx is int32 [E + 1 + R + 2048] with iq2s_grid (1024 x 8 bytes)
+    for IQ2_S, [E + 1 + R + 512] with iq3s_grid (512 x 4 bytes) for IQ3_S. Blocks need only 2-byte alignment. */
+diff --git a/tests/libs/cublas_grouped_q4k.cu b/tests/libs/cublas_grouped_q4k.cu
+index 74f08e7..e3791ad 100644
+--- a/tests/libs/cublas_grouped_q4k.cu
++++ b/tests/libs/cublas_grouped_q4k.cu
+@@ -27,8 +27,8 @@ static void scale_min(int j, const uint8_t *q, int *d, int *m)
+     if (j < 4) { *d = q[j] & 63; *m = q[j + 4] & 63; }
+     else { *d = (q[j + 4] & 0xF) | ((q[j - 4] >> 6) << 4); *m = (q[j + 4] >> 4) | ((q[j] >> 6) << 4); }
+ }
+-static int block_bytes(int qt) { return qt == 5 ? 176 : qt == 22 ? 82 : qt == 21 ? 110 : 144; }
+-static const char *type_name(int qt) { return qt == 5 ? "Q5_K" : qt == 22 ? "IQ2_S" : qt == 21 ? "IQ3_S" : "Q4_K"; }
++static int block_bytes(int qt) { return qt == 5 ? 176 : qt == 22 ? 82 : qt == 21 ? 110 : qt == 6 ? 210 : 144; }
++static const char *type_name(int qt) { return qt == 5 ? "Q5_K" : qt == 22 ? "IQ2_S" : qt == 21 ? "IQ3_S" : qt == 6 ? "Q6_K" : "Q4_K"; }
+ static std::vector<uint8_t> grid;   // IQ codebook (random)
+ 
+ static void dequant_iq(const uint8_t *row, int K, int qt, std::vector<double> &out)
+@@ -64,9 +64,27 @@ static void dequant_iq(const uint8_t *row, int K, int qt, std::vector<double> &o
+     }
+ }
+ 
++// GGML dequantize_row_q6_K
++static void dequant_q6(const uint8_t *row, int K, std::vector<double> &out)
++{
++    out.assign(K, 0.0);
++    for (int b = 0; b < K / 256; ++b) {
++        const uint8_t *blk = row + (size_t)b * 210;
++        uint16_t du; std::memcpy(&du, blk + 208, 2);
++        const double d = h2f(du);
++        for (int i = 0; i < 256; ++i) {
++            const int hf = i / 128, w = i % 128, qu = w / 32, l = w % 32;
++            const int lo = (blk[64 * hf + l + 32 * (qu & 1)] >> (4 * (qu >> 1))) & 15;
++            const int hi = (blk[128 + 32 * hf + l] >> (2 * qu)) & 3;
++            out[b * 256 + i] = d * (int8_t)blk[192 + 8 * hf + l / 16 + 2 * qu] * ((lo | (hi << 4)) - 32);
++        }
++    }
++}
++
+ static void dequant_row(const uint8_t *row, int K, int qt, std::vector<double> &out)
+ {
+-    if (qt > 5) { dequant_iq(row, K, qt, out); return; }
++    if (qt == 6) { dequant_q6(row, K, out); return; }
++    if (qt > 6) { dequant_iq(row, K, qt, out); return; }
+     const int bs = block_bytes(qt), qs_off = qt == 5 ? 48 : 16;
+     out.assign(K, 0.0);
+     for (int b = 0; b < K / 256; ++b) {
+@@ -97,8 +115,8 @@ static int run(cublasHandle_t h, int qt, int E, int N, int K, const std::vector<
+             for (int b = 0; b < K / 256; ++b) {
+                 uint8_t *blk = &W[(size_t)e * wexp + ((size_t)n * (K / 256) + b) * bs];
+                 const uint16_t d = f2h(0.002f + (rnd() % 1000) * 2e-5f), dm = f2h((rnd() % 1000) * 2e-5f);
+-                std::memcpy(blk, &d, 2);
+-                if (qt <= 5) std::memcpy(blk + 2, &dm, 2);
++                std::memcpy(qt == 6 ? blk + 208 : blk, &d, 2);
++                if (qt == 4 || qt == 5) std::memcpy(blk + 2, &dm, 2);
+             }
+     std::vector<uint16_t> A((size_t)R * lda, 0);
+     for (int r = 0; r < R; ++r)
+@@ -125,6 +143,7 @@ static int run(cublasHandle_t h, int qt, int E, int N, int K, const std::vector<
+     cudaMemcpy(dI, idx.data(), idx.size() * 4, cudaMemcpyHostToDevice);
+     cudaMemcpy(dC, C.data(), C.size() * 4, cudaMemcpyHostToDevice);
+     const cublasStatus_t st = qt == 5 ? ocublasGemmGroupedQ5K(h, E, R, N, K, dA, lda, dW, wexp, dI, dC, c_rows, ldc)
++                            : qt == 6 ? ocublasGemmGroupedQ6K(h, E, R, N, K, dA, lda, dW, wexp, dI, dC, c_rows, ldc)
+                             : qt == 22 ? ocublasGemmGroupedIQ2S(h, E, R, N, K, dA, lda, dW, wexp, dI, dC, c_rows, ldc)
+                             : qt == 21 ? ocublasGemmGroupedIQ3S(h, E, R, N, K, dA, lda, dW, wexp, dI, dC, c_rows, ldc)
+                                        : ocublasGemmGroupedQ4K(h, E, R, N, K, dA, lda, dW, wexp, dI, dC, c_rows, ldc);
+@@ -171,7 +190,7 @@ int main()
+     if (cublasCreate(&h) != CUBLAS_STATUS_SUCCESS) { std::printf("FAIL: cublasCreate\n"); return 1; }
+     bool skipped = false;
+     int bad = 0;
+-    for (int qt : {4, 5, 22, 21}) {
++    for (int qt : {4, 5, 6, 22, 21}) {
+         bad += run(h, qt, 4, 160, 512, {5, 0, 1, 40}, 512, 50, skipped);           // empty expert, 1 row, > 32 rows
+         bad += run(h, qt, 8, 96, 256, {3, 9, 0, 0, 17, 8, 33, 2}, 264, 80, skipped); // lda > K, N not a multiple of 128
+         bad += run(h, qt, 2, 256, 1024, {64, 7}, 1024, 75, skipped);
