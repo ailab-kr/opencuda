@@ -3205,9 +3205,17 @@ static ocu_status ops_plan(ocu_device *dev, const ocu_op_desc *d, ocu_op_plan **
         while (bn > 16 && bn / 2 >= pl->N) bn /= 2;
         /* The 128 x 128 tile (8 x 8 values per work-item) is several times faster per
            value; smaller ones only when the shape is very small. */
-        for (;;) {
+        /* Both sides shrink together (square tiles): the 64 x 128 tile one side at a time gave
+           (Arc Pro B70) ran several times slower than either 128 x 128 or 64 x 64 - a 256 x 512 x 2048
+           product (an MoE router in prompt processing) 893 -> 69 us, 512 x 256 x 5120 2758 -> 169 us.
+           OCU_OPENCL_SGEMM_SHRINK: 0 = one side at a time (before), 1 = square (default),
+           2 = no shrinking for the work-group count (split-K adds the rest). */
+        static int shrink = -1;
+        if (shrink < 0) { const char *e = getenv("OCU_OPENCL_SGEMM_SHRINK"); shrink = e != NULL ? atoi(e) : 1; }
+        for (; shrink != 2;) {
             const long wg = (long)((pl->M + bm - 1) / bm) * ((pl->N + bn - 1) / bn) * pl->batch;
             if (wg >= 16 || (bm <= 64 && bn <= 64)) break;
+            if (shrink == 1 && bm > 64 && bn > 64) { bm /= 2; bn /= 2; continue; }
             if (bm >= bn && bm > 64) bm /= 2; else if (bn > 64) bn /= 2; else break;
         }
         if (bm != 128 || bn != 128) {
