@@ -346,3 +346,25 @@ faster unsplit). With FA on: Qwen3.8-27B pp512 / pp4096 **930 / 900** t/s (SYCL 
 Gemma-3-1B's gate / up projections are q5_0, which llama.cpp dequantised to f16 before each batch GEMM. The
 quantised GEMM now has loaders for the four legacy 32-value formats (`qx_kernel.cl`, `mk_q8_llama.py`). Gemma-3-1B
 with FA on: pp512 / pp4096 12065 / 12462 -> **14831 / 15329** t/s (SYCL 15363 / 16619); MUL_MAT 2815/2815.
+
+## Exp 28 (same day): long-context generation; q8_0 matrix-vector loads
+
+Generation with 8192 tokens of context (tg64, FA on; OpenGPU / SYCL): Qwen3.8-27B 19.7 / 20.7, Qwen3.6 UD-Q4_K_XL
+89.6 / 91.6, Llama-3.2-1B 272.4 / 249.2 -- the gap does not grow with the context (decode attention is not it).
+
+In Qwen3.6 UD-Q4_K_XL's token generation the q8_0 matrix-vector products (attention, shared experts) ran at about
+320 GB/s: q8_0's 34-byte blocks are 2-byte aligned, so `get_int_b2` read each word as two 2-byte loads.
+`mk_q8dw_llama.py`: q8_0's two words per call from three 4-byte aligned loads and a shift. q8_0 17408 x 5120
+mat-vec 189.6 -> 171.4 us; tg128: Qwen3.6 UD-Q4_K_XL 101.5 -> **105.8** (SYCL 106.0), Qwen3-0.6B (q8_0) 282 ->
+**307**, Gemma-3-1B 245 -> 252, Qwen3.8-27B unchanged (23.4). MUL_MAT 2815/2815, MUL_MAT_ID 1097/1097.
+The same for every 2-byte aligned format (`mk_b2dw_llama.py`): `get_int_b2` as one 4-byte aligned load, or two and a
+shift when the word sits at 2 mod 4. Q6_K 17408 x 5120 mat-vec 157 -> 145 us; tg128 Qwen3.6 UD-IQ3_S 106.6 -> **109.1**
+(SYCL 97.3), Llama-3.2-1B 394.8 -> **408.1** (SYCL 435.9), Qwen3.8-27B 23.3 -> 23.5. MUL_MAT 2815/2815, MUL_MAT_ID 1097/1097.
+
+## Exp 30 (same day): the mat-vec launch shape again
+
+With everything above in place, warps per block (NW) x rows per block (RPB) for one column (`exp30_mv.sh`; tg64 t/s,
+Qwen3.8-27B / Llama-3.2-1B / Qwen3.6 UD-IQ3_S): 2x2 (the shape since exp 10) 23.5 / 408 / 109.1; 1x2 22.3 / 400.5 / 108.5;
+4x2 22.4 / 377.8 / 95.1; 2x1 24.0 / 394.0 / 105.8; 2x4 21.6 / 386.3 / 101.6; 4x4 21.8 / 386.7 / 91.6; **1x1 24.5 / 410.5 /
+108.1**. `llama-opengpu-intel.patch` now has 1x1 (27B at SYCL's 24.6). This was the last experiment on the B70; the
+summary is [arc-pro-b70-final.md](../../arc-pro-b70-final.md).
