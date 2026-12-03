@@ -3014,7 +3014,7 @@ static const char k_iqmoe_src[] =
    5 Q5_K, 6 Q6_K, 44 IQ4_XS, 40 IQ4_NL). Swapped like ocu_hgemm4s (the weights are DPAS's A operand): a work-group
    is 64 weight rows x 512 rows of A. Per k-stage of 64 the work-group dequantises its 64 x 64 weights once into
    local memory (double buffered); each of its 16 sub-groups multiplies them with 32 rows of A read by 2D
-   transposed block reads. Arc Pro B70, q8_0, M 512: N 8192 K 2048 264 us (the f16 GEMM alone 251, plus 100-150 us
+   transposed block reads; split-K over grid z when there are few work-groups. Arc Pro B70, q8_0, M 512: N 8192 K 2048 264 us (the f16 GEMM alone 251, plus 100-150 us
    to dequantise first). */
 static const char k_q8gemm_src[] =
     "#pragma OPENCL EXTENSION cl_khr_fp16 : enable\n"
@@ -3104,12 +3104,14 @@ static const char k_q8gemm_src[] =
     "}\n"
     "__attribute__((intel_reqd_sub_group_size(16))) __attribute__((reqd_work_group_size(NT, 1, 1)))\n"
     "kernel void ocu_qx_gemm(int M, int N, int K, global const ushort *A, int lda, global const uchar *W, long ldw,\n"
-    "                        global float *C, int ldc)\n"
+    "                        global float *C, int ldc, int kc)\n"
     "{\n"
     "    local ushort Ws[2][BK / 16][64][16];\n"
     "    const int tid = get_local_id(0), sg = get_sub_group_id(), lane = get_sub_group_local_id();\n"
     "    const int n0 = get_group_id(0) * 64, m0 = get_group_id(1) * 32 * SGM + sg * 32;\n"
     "    const int wA = K * 2, pA = lda * 2;\n"
+    "    const int z = get_group_id(2), kbeg = z * kc, kend = min(K, kbeg + kc);\n"
+    "    C += (long)z * M * ldc;\n"
     "    float8 acc[8][2];\n"
     "    for (int i = 0; i < 8; ++i) { acc[i][0] = (float8)0.0f; acc[i][1] = (float8)0.0f; }\n"
     "    const int row = tid & 63, kq = tid >> 6;\n"
@@ -3117,12 +3119,12 @@ static const char k_q8gemm_src[] =
     "    half16 h;\n"
     "#define LOADW(k0) { const int kk = (k0) + 16 * kq; h = deq16(Wr + (kk / BV) * BS, kk % BV); }\n"
     "#define STOREW(buf) { vstore8(as_ushort8(h.lo), 0, &Ws[buf][kq][row][0]); vstore8(as_ushort8(h.hi), 0, &Ws[buf][kq][row][8]); }\n"
-    "    LOADW(0)\n"
+    "    LOADW(kbeg)\n"
     "    STOREW(0)\n"
     "    barrier(CLK_LOCAL_MEM_FENCE);\n"
     "    int cur = 0;\n"
-    "    for (int k0 = 0; k0 < K; k0 += BK) {\n"
-    "        const bool more = k0 + BK < K;\n"
+    "    for (int k0 = kbeg; k0 < kend; k0 += BK) {\n"
+    "        const bool more = k0 + BK < kend;\n"
     "        if (more) LOADW(k0 + BK)\n"
     "        for (int kb = 0; kb < BK / 16; ++kb) {\n"
     "            uint16 t;\n"
@@ -3629,11 +3631,30 @@ static ocu_status ops_plan(ocu_device *dev, const ocu_op_desc *d, ocu_op_plan **
         *pl = p;
         pl->dev = dev;
         pl->k = k;
-        if (pl->qg == 8)
-            snprintf(pl->name, sizeof pl->name, "ocu_qx_gemm(xmx %s) M%d N%d K%d",
+        if (pl->qg == 8) {
+            /* Few work-groups (64 weight rows x 512 rows of A each; about 64 fit the B70 at a time) and a long K (8K+):
+               split K so the last wave is not mostly empty (slices a multiple of 256, partial sums reduced after). */
+            const long wg = (long)((pl->N + 63) / 64) * ((pl->M + 511) / 512);
+            int S = 1;
+            /* Only for a long K: the reduction is a pass over S partial products (Qwen3.6, K 4096 x 32 groups: 3% slower
+               split; Qwen3.8-27B, K 17408 x 80 groups: 1955 -> 1434 us plus a 145 us reduction). */
+            if (wg < 128 && pl->K >= 8192) { S = (int)((256 + wg - 1) / wg); if (S > 4) S = 4; }
+            { const char *fs = getenv("OCU_OPENCL_QX_SPLIT"); if (fs != NULL) S = atoi(fs); }
+            pl->S = 1;
+            pl->kc = pl->K;
+            if (S > 1 && o != NULL && o->reduce != NULL) {
+                int kc = (pl->K + S - 1) / S;
+                kc = (kc + 255) / 256 * 256;
+                S = (pl->K + kc - 1) / kc;
+                void *part = NULL;
+                if (S > 1 && ocl_mem_alloc(dev, (size_t)S * pl->M * pl->N * sizeof(float), &part) == OCU_OK) {
+                    pl->S = S; pl->kc = kc; pl->part = part; pl->reduce = o->reduce;
+                }
+            }
+            snprintf(pl->name, sizeof pl->name, "ocu_qx_gemm(xmx %s) M%d N%d K%d split %d",
                      pl->qt == 8 ? "q8_0" : pl->qt == 4 ? "q4_K" : pl->qt == 5 ? "q5_K" : pl->qt == 6 ? "q6_K" : pl->qt == 44 ? "iq4_xs" : "iq4_nl",
-                     pl->M, pl->N, pl->K);
-        else
+                     pl->M, pl->N, pl->K, pl->S);
+        } else
             snprintf(pl->name, sizeof pl->name, pl->qg > 5 ? "ocu_iq%d_moe(xmx) E%d R%d N%d K%d" : "ocu_q%dk_moe(xmx) E%d R%d N%d K%d",
                      pl->qg > 5 ? (pl->qg == 22 ? 2 : 3) : pl->qg, pl->E, pl->R, pl->N, pl->K);
         *out = pl;
@@ -3814,8 +3835,9 @@ static ocu_status ops_execute(ocu_op_plan *pl, ocu_queue *q, const ocu_tensor *t
         ocu_queue *queue = q != NULL ? q : d->sync_q;
         const ocl_api *a = ocl_load();
         const int lda = (int)pl->lda, ldc = (int)pl->ldc;
-        size_t lws[2] = {256, 1}, gws[2] = {(size_t)((pl->N + 63) / 64) * 256, (size_t)((pl->M + 511) / 512)};
-        cl_event ev = NULL;
+        const int split = pl->S > 1, ldp = pl->N, kc = split ? pl->kc : pl->K;
+        size_t lws[3] = {256, 1, 1}, gws[3] = {(size_t)((pl->N + 63) / 64) * 256, (size_t)((pl->M + 511) / 512), (size_t)(split ? pl->S : 1)};
+        cl_event ev = NULL, ev_main = NULL;
         pthread_mutex_lock(&ops_lock);
         cl_uint i = 0;
         cl_int err = a->SetKernelArg(pl->k, i++, sizeof(int), &pl->M);
@@ -3825,11 +3847,32 @@ static ocu_status ops_execute(ocu_op_plan *pl, ocu_queue *q, const ocu_tensor *t
         err |= a->SetKernelArg(pl->k, i++, sizeof(int), &lda);
         err |= a->SetKernelArgSVMPointer(pl->k, i++, t[1].data);
         err |= a->SetKernelArg(pl->k, i++, sizeof(long), &pl->wstride);
-        err |= a->SetKernelArgSVMPointer(pl->k, i++, t[2].data);
-        err |= a->SetKernelArg(pl->k, i++, sizeof(int), &ldc);
-        if (err == CL_SUCCESS) err = a->EnqueueNDRangeKernel(queue->q, pl->k, 2, NULL, gws, lws, 0, NULL, &ev);
+        err |= a->SetKernelArgSVMPointer(pl->k, i++, split ? pl->part : t[2].data);
+        err |= a->SetKernelArg(pl->k, i++, sizeof(int), split ? &ldp : &ldc);
+        err |= a->SetKernelArg(pl->k, i++, sizeof(int), &kc);
+        if (err == CL_SUCCESS)
+            err = a->EnqueueNDRangeKernel(queue->q, pl->k, 3, NULL, gws, lws, 0, NULL, split ? (trace_on() ? &ev_main : NULL) : &ev);
+        if (err == CL_SUCCESS && split) {   /* C = sum of the S partial products (in slice order) */
+            const float one = 1.0f, zero = 0.0f;
+            const long ldc_l = pl->ldc;
+            cl_uint r = 0;
+            err = a->SetKernelArg(pl->reduce, r++, sizeof(int), &pl->M);
+            err |= a->SetKernelArg(pl->reduce, r++, sizeof(int), &pl->N);
+            err |= a->SetKernelArg(pl->reduce, r++, sizeof(int), &pl->S);
+            err |= a->SetKernelArg(pl->reduce, r++, sizeof(float), &one);
+            err |= a->SetKernelArg(pl->reduce, r++, sizeof(float), &zero);
+            err |= a->SetKernelArgSVMPointer(pl->reduce, r++, pl->part);
+            err |= a->SetKernelArgSVMPointer(pl->reduce, r++, t[2].data);
+            err |= a->SetKernelArg(pl->reduce, r++, sizeof(long), &ldc_l);
+            size_t rl[3] = {16, 16, 1}, rg[3] = {(size_t)(pl->N + 15) / 16 * 16, (size_t)(pl->M + 15) / 16 * 16, 1};
+            if (err == CL_SUCCESS) err = a->EnqueueNDRangeKernel(queue->q, pl->reduce, 3, NULL, rg, rl, 0, NULL, &ev);
+        }
         pthread_mutex_unlock(&ops_lock);
-        if (err == CL_SUCCESS && trace_on()) trace_add_name(pl->name, ev);
+        if (err == CL_SUCCESS && trace_on()) {
+            if (ev_main != NULL) { trace_add_name(pl->name, ev_main); trace_add_name("[qx split-K reduce]", ev); }
+            else trace_add_name(pl->name, ev);
+        }
+        if (ev_main != NULL) a->ReleaseEvent(ev_main);
         return finish_enqueue(queue, q == NULL, err, ev);
     }
     if (pl != NULL && pl->qg) {

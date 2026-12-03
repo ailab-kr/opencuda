@@ -226,3 +226,7 @@ binary16), the rest of the q8 kernel unchanged; `ocublasGemmQuant`;
 Still slower than the f16 GEMM alone on the large 27B shapes (IQ4_XS N 17408 K 5120
 1447 us vs 989; N 5120 K 17408 1955 vs 1046 with split-K): 80 or 272 work-groups of
 64 x 512 leave the last wave mostly empty. Next: split-K and smaller tiles there.
+Split-K for the quantised GEMM (`exp15_sk.sh`): with 80 work-groups and K 17408 (the 27B's down
+projection) the last wave was mostly empty; four K slices plus a reduction: 1955 -> 1434 + 145 us.
+Only for K >= 8192 (Qwen3.6's K 4096 products got 3% slower split). Qwen3.8-27B pp512 890 -> **917**
+(SYCL 773: 1.19x); Qwen3.6 UD-Q4_K_XL 3057, UD-IQ3_S 2637 (unchanged within noise).

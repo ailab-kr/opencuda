@@ -3,7 +3,8 @@
 // 40 IQ4_NL (18 B / 32). Swapped like ocu_hgemm4s (the weights are DPAS's A operand): a work-group is 64 weight rows
 // x 512 rows of A. Per k-stage of 64 the work-group dequantises its 64 x 64 weights once into local memory (double
 // buffered): work-item tid takes 16 consecutive k (group tid / 64) of weight row tid % 64. Each of the 16 sub-groups
-// multiplies them with 32 rows of A read by 2D transposed block reads.
+// multiplies them with 32 rows of A read by 2D transposed block reads. Split-K: group z covers k in [z kc, (z+1) kc)
+// and writes its partial sums to C + z M ldc (the host reduces).
 #pragma OPENCL EXTENSION cl_khr_fp16 : enable
 #pragma OPENCL EXTENSION cl_intel_subgroups : enable
 #pragma OPENCL EXTENSION cl_intel_subgroups_short : enable
@@ -91,12 +92,14 @@ inline half16 deq16(global const uchar *blk, int k)
 }
 __attribute__((intel_reqd_sub_group_size(16))) __attribute__((reqd_work_group_size(NT, 1, 1)))
 kernel void ocu_qx_gemm(int M, int N, int K, global const ushort *A, int lda, global const uchar *W, long ldw,
-                        global float *C, int ldc)
+                        global float *C, int ldc, int kc)
 {
     local ushort Ws[2][BK / 16][64][16];
     const int tid = get_local_id(0), sg = get_sub_group_id(), lane = get_sub_group_local_id();
     const int n0 = get_group_id(0) * 64, m0 = get_group_id(1) * 32 * SGM + sg * 32;
     const int wA = K * 2, pA = lda * 2;
+    const int z = get_group_id(2), kbeg = z * kc, kend = min(K, kbeg + kc);
+    C += (long)z * M * ldc;
     float8 acc[8][2];
     for (int i = 0; i < 8; ++i) { acc[i][0] = (float8)0.0f; acc[i][1] = (float8)0.0f; }
     const int row = tid & 63, kq = tid >> 6;
@@ -104,12 +107,12 @@ kernel void ocu_qx_gemm(int M, int N, int K, global const ushort *A, int lda, gl
     half16 h;
 #define LOADW(k0) { const int kk = (k0) + 16 * kq; h = deq16(Wr + (kk / BV) * BS, kk % BV); }
 #define STOREW(buf) { vstore8(as_ushort8(h.lo), 0, &Ws[buf][kq][row][0]); vstore8(as_ushort8(h.hi), 0, &Ws[buf][kq][row][8]); }
-    LOADW(0)
+    LOADW(kbeg)
     STOREW(0)
     barrier(CLK_LOCAL_MEM_FENCE);
     int cur = 0;
-    for (int k0 = 0; k0 < K; k0 += BK) {
-        const bool more = k0 + BK < K;
+    for (int k0 = kbeg; k0 < kend; k0 += BK) {
+        const bool more = k0 + BK < kend;
         if (more) LOADW(k0 + BK)
         for (int kb = 0; kb < BK / 16; ++kb) {
             uint16 t;

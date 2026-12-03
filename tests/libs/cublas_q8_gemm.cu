@@ -125,6 +125,7 @@ int main()
         bad += run(h, qt, 37, 64, 512, 520, 70, 512 / bv + 1, skipped);        // M not a multiple of 32, lda > K, ldc > N, ldw > K/bv
         bad += run(h, qt, 600, 96, 2048, 2048, 101, 2048 / bv, skipped);       // M > 512, odd ldc (scalar stores)
         bad += run(h, qt, 1, 130, 512, 512, 130, 512 / bv, skipped);           // one row
+        bad += run(h, qt, 300, 130, 4352, 4352, 130, 4352 / bv, skipped);      // few work-groups, long K: split-K, short last slice
     }
     if (skipped) { std::printf("SKIP: no quantised GEMM on this backend (CUBLAS_STATUS_NOT_SUPPORTED)\n"); return bad ? 1 : 0; }
     std::printf("%s\n", bad ? "FAIL" : "PASS");
