@@ -472,11 +472,17 @@ OCU_D unsigned long long __umul64hi(unsigned long long a, unsigned long long b)
     return (unsigned long long)mul_hi((unsigned long)a, (unsigned long)b);
 }
 /* Byte i of the result is byte (s >> 4i) & 7 of the eight bytes {b:a}. */
+/* 32-bit operations only: Intel GPUs have no 64-bit shifter, and the {b,a} 64-bit form
+   made each byte a multi-instruction emulated shift (llama.cpp's 4-bit table lookups
+   call this 24 times per dot product). */
 OCU_D unsigned __byte_perm(unsigned a, unsigned b, unsigned s)
 {
-    unsigned long long x = ((unsigned long long)b << 32) | a;
     unsigned r = 0;
-    for (int i = 0; i < 4; ++i) r |= (unsigned)((x >> (8 * ((s >> (4 * i)) & 7u))) & 0xffu) << (8 * i);
+    for (int i = 0; i < 4; ++i) {
+        const unsigned sel = (s >> (4 * i)) & 7u;
+        const unsigned w = (sel & 4u) ? b : a;
+        r |= ((w >> ((sel & 3u) << 3)) & 0xffu) << (8 * i);
+    }
     return r;
 }
 OCU_D int __float_as_int(float x) { return __builtin_bit_cast(int, x); }
