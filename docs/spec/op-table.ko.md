@@ -124,6 +124,7 @@ typedef struct ocu_op_desc {
 | `OCU_OP_SOFTMAX` | 5 | x, y | 행마다 `y = softmax(scale * x)` |
 | `OCU_OP_ROPE` | 6 | x, pos, y | 회전 위치 임베딩(4.6) |
 | `OCU_OP_QMATMUL` | 7 | 예약 | 블록 양자화 행렬곱, 매개변수는 이후 버전에서 정함 |
+| `OCU_OP_ATTENTION` | 8 | Q, K, V, [mask,] O | 백엔드 확장: `O[q,h,:] = softmax(scale * Q[h,q,:] · K[hk,:,:]^T + mask[q,:]) · V[hk,:,:]`, `hk = h / (H / Hkv)`. Q f16 `[H,nq,D]`, K·V f16 `[Hkv,nkv,D]`, mask f16 `[nq,nkv]`, O f32 `[nq,H,D]`, `p.attention.scale`(`max_bias`·`softcap`은 0). 없는 백엔드는 `NOT_SUPPORTED`. |
 
 ### 4.1 GEMM
 

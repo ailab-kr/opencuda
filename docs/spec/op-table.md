@@ -107,7 +107,7 @@ typedef struct ocu_op_desc {
     ocu_op          op;
     uint32_t        num_tensors;   /* inputs, then the output (last) */
     uint32_t        flags;         /* OCU_OP_FLAG_* bits (4.7) */
-    ocu_tensor_desc tensors[OCU_OPS_MAX_TENSORS];  /* 4 */
+    ocu_tensor_desc tensors[OCU_OPS_MAX_TENSORS];  /* 5 (4 before the attention extension) */
     union { ... } p;               /* per-operator parameters */
 } ocu_op_desc;
 ```
@@ -129,6 +129,7 @@ dimensions but the innermost; `N = shape[rank-1]` is the row length.
 | `OCU_OP_SOFTMAX` | 5 | x, y | `y = softmax(scale * x)` per row |
 | `OCU_OP_ROPE` | 6 | x, pos, y | rotary position embedding (4.6) |
 | `OCU_OP_QMATMUL` | 7 | reserved | block-quantised matrix product, parameters in a later version |
+| `OCU_OP_ATTENTION` | 8 | Q, K, V, [mask,] O | backend extension: `O[q,h,:] = softmax(scale * Q[h,q,:] · K[hk,:,:]^T + mask[q,:]) · V[hk,:,:]`, `hk = h / (H / Hkv)`; Q f16 `[H,nq,D]`, K and V f16 `[Hkv,nkv,D]`, mask f16 `[nq,nkv]`, O f32 `[nq,H,D]`; `p.attention.scale` (`max_bias`, `softcap` must be 0). A backend without it answers `NOT_SUPPORTED`. |
 
 ### 4.1 GEMM
 
