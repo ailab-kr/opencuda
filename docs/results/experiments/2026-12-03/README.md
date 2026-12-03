@@ -265,3 +265,13 @@ columns per warp instead of 4: 1099 / 912 us), and, for small-model generation, 
 the per-launch event (`OCU_OPENCL_LAZY_EVENTS`; `launch_lat.c`: the GPU itself starts
 dependent kernels 0.3 us apart; generation is GPU-bound, 271 kernels a token on
 Qwen3-0.6B).
+
+## Exp 19 (same day): clock64() on the SPIR-V path; SLEEP
+
+`clk_probe.cu`: the B70's driver runs SPIR-V OpReadClockKHR (SPV_KHR_shader_clock, not advertised as an
+OpenCL extension); device and sub-group scope read the same counter, about 2.6 G ticks/s (core cycles). OpenGPU
+now declares `clock64()` (SPIR-V: OpReadClockKHR; CPU path: the host's steady clock in ns) and cu2spv
+enables the extension (`tests/runtime/rt_clock.cu`). With llama.cpp's SLEEP kernel reading it in place of PTX
+`%globaltimer` (cycles / 4 as nanoseconds: at least the requested time for clocks up to 4 GHz; in
+`llama-opengpu-intel.patch`, now the full diff: mmvq.cu, vecdotq.cuh, mmq.cu, ggml-cuda.cu, sleep.cu), SLEEP passes
+3/3: every llama.cpp operator with tests runs on OpenGPU.
