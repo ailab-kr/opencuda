@@ -3876,7 +3876,8 @@ static ocu_status ops_execute(ocu_op_plan *pl, ocu_queue *q, const ocu_tensor *t
         return finish_enqueue(queue, q == NULL, err, ev);
     }
     if (pl != NULL && pl->qg) {
-        if (t == NULL || n != 4) return OCU_ERR_INVALID_VALUE;        ocu_device *d = pl->dev;
+        if (t == NULL || n != 4) return OCU_ERR_INVALID_VALUE;
+        ocu_device *d = pl->dev;
         if (q != NULL && q->dev != d) return OCU_ERR_INVALID_HANDLE;
         /* every byte the kernel can touch is in this backend's allocations */
         const size_t bsz = pl->qg == 5 ? 176 : pl->qg == 22 ? 82 : pl->qg == 21 ? 110 : 144;
