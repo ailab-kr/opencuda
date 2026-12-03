@@ -114,3 +114,40 @@ tokens). Qwen3-0.6B is bound by the host's launch cost (below).
   by the driver for one module of the FlashAttention build (Clang/LLVM main), right
   before the hang above. The modules that use `__dp4a` and were built with LLVM 23
   load fine.
+
+## Exp 11 (same day, after the rename to OpenGPU): a dense model, Qwen3.8-27B
+
+Qwen3.8-27B UD-Q4_K_M (dense, 16.6 GB; mostly IQ4_XS, Q5_K, Q4_K, Q6_K weights,
+`gguf_tensors.py`), llama-bench tg128, SYCL with FA off:
+
+| step | change | tg128 t/s | of SYCL (24.6) |
+|---|---|---|---|
+| start | the launch-shape patch above | 14.6 | 0.59 |
+| 1 | IQ4 table lookups as plain loads, not `__byte_perm` (llama.cpp) | 21.3 | 0.87 |
+| 2 | q4_K / q5_K lanes read 8 contiguous bytes (`mk_q4k_contig.py`, `mk_q5k_contig.py`) | 21.6 | 0.88 |
+| 3 | the device's half -> float instruction in the dot products (`__ocu_half2float_native`, `mk_vecdot_native.py` without q6_K's block scale) | 23.4 | 0.95 |
+
+Qwen3.6-35B-A3B IQ3_S with the same patch: tg128 106.5 t/s (SYCL 97.3). Prompt
+speed unchanged. MUL_MAT 2815/2815 and MUL_MAT_ID 1097/1097 with each step.
+`llama-opengpu-intel.patch` is the whole llama.cpp change (two files, `patch -p0`
+in a llama.cpp 559afe3 tree).
+
+How it was found:
+- Pure streaming from an OpenGPU kernel reaches 581 GB/s of the card's 608 and a
+  hand-written q4_K-like mat-vec 569 GB/s (`bwbench.cu`; random data: constant data
+  reads faster than DRAM allows because of Xe2's memory compression). SYCL's
+  reordered weight layout gained 1 % in the same kernel, so it was not pursued.
+- On the 27B's own shapes (`exp11_shapes.sh`, 30-130 MB, past the cache) llama.cpp's
+  q4_K/q5_K/q6_K mat-vec ran at 420-470 GB/s against SYCL's 550-580.
+- The ISA of llama.cpp's q4_K kernel had 788 instructions against 370 for the
+  hand-written one; the difference was mostly the integer half -> float code with
+  branches. The device's own conversion takes q4_K from 107.8 to 92.3 us.
+- IGC 2.41 still compiles some kernels wrongly when that conversion is used
+  everywhere (q2_K/q3_K/q5_K/q6_K; MUL_MAT 56 failures). In q6_K's mat-vec either of
+  its two conversions alone is right, both together are not.
+
+Tried and dropped: weight prefetch in mmvq (per-op 7-9 % faster, model tg unchanged,
+Qwen3.6 4 % slower); more rows per block (slower on every model); one 12-byte read
+for the K-quant scales (7 % slower); IQ4 lookups by sub-group shuffle (113 GB/s) or a
+256-entry pair table (`iq4bench.cu`); a branch-free integer half -> float (right,
+no faster).

@@ -1,5 +1,5 @@
 // __half conversions and arithmetic in device code give the same bits as
-// host code: all 65536 half -> float, float -> half (round to nearest even)
+// host code: all 65536 half -> float (also by __ocu_half2float_native), float -> half (round to nearest even)
 // at every half boundary and midpoint and around them, from double, and
 // __hadd / __hmul / __hdiv / __hfma on many pairs and triples.
 //   ocu-nvcc [--ocu-target=spirv] tests/runtime/rt_half_convert.cu -o rt_half_convert
@@ -16,6 +16,11 @@ __global__ void to_float(float *out)
 {
     int i = blockIdx.x * blockDim.x + threadIdx.x;
     if (i < NH) out[i] = __half2float(__ushort_as_half((unsigned short)i));
+}
+__global__ void to_float_native(float *out) // the OpenGPU extension
+{
+    int i = blockIdx.x * blockDim.x + threadIdx.x;
+    if (i < NH) out[i] = __ocu_half2float_native(__ushort_as_half((unsigned short)i));
 }
 __global__ void from_float(const float *in, unsigned short *out, unsigned short *ctor, int n)
 {
@@ -84,6 +89,13 @@ int main()
         float r = __half2float(__ushort_as_half((unsigned short)i));
         bool nan = r != r;
         check(nan ? f[i] != f[i] : std::memcmp(&f[i], &r, 4) == 0, "half -> float", i);
+    }
+    to_float_native<<<NH / 256, 256>>>(df);
+    cudaMemcpy(f.data(), df, NH * 4, cudaMemcpyDeviceToHost);
+    for (int i = 0; i < NH; ++i) {
+        float r = __half2float(__ushort_as_half((unsigned short)i));
+        bool nan = r != r;
+        check(nan ? f[i] != f[i] : std::memcmp(&f[i], &r, 4) == 0, "__ocu_half2float_native", i);
     }
     // float -> half: each finite half value, the midpoints, one float ulp around both, overflow edge
     std::vector<float> in;
