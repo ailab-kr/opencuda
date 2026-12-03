@@ -210,3 +210,19 @@ q8_0 x batch through it when the product has at least 32 work-groups.
 The 27B trace points at the next step: its batch products dequantise IQ4_XS, Q5_K and
 Q4_K weights to f16 first (1174 / 512 / 510 us per call, about as long as the GEMMs
 themselves).
+## Exp 14 (same day): the same for Q4_K, Q5_K, Q6_K, IQ4_XS, IQ4_NL
+
+`qx_kernel.cl`: one loader per format (16 consecutive values of a weight row to
+binary16), the rest of the q8 kernel unchanged; `ocublasGemmQuant`;
+`mk_q8_llama.py` now routes all six formats (`exp14_qx.sh`).
+
+| pp512 (FA off) | before | in-GEMM dequantisation | SYCL |
+|---|---|---|---|
+| Qwen3.8-27B UD-Q4_K_M | 691 | **890** | 773 (1.15x) |
+| Qwen3.6-35B-A3B UD-IQ3_S | 2545 | **2666** | 2394 (1.11x) |
+| Qwen3.6-35B-A3B UD-Q4_K_XL | 3034 | 3054 | 3189 (0.96x) |
+| Inkling-2-Mini Q4_K_M | 958 | 986 | 414 |
+
+Still slower than the f16 GEMM alone on the large 27B shapes (IQ4_XS N 17408 K 5120
+1447 us vs 989; N 5120 K 17408 1955 vs 1046 with split-K): 80 or 272 work-groups of
+64 x 512 leave the last wave mostly empty. Next: split-K and smaller tiles there.
