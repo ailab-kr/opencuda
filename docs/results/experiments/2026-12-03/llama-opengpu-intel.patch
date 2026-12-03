@@ -1,0 +1,174 @@
+diff -ru llama-ocu-src/ggml/src/ggml-cuda/mmvq.cu llama-ocu-src-vdn2/ggml/src/ggml-cuda/mmvq.cu
+--- ggml/src/ggml-cuda/mmvq.cu	2026-11-30 15:52:06.000000000 +0000
++++ ggml/src/ggml-cuda/mmvq.cu	2026-12-02 21:00:32.297892696 +0000
+@@ -98,11 +98,14 @@
+     MMVQ_PARAMETERS_RDNA3_0,
+     MMVQ_PARAMETERS_RDNA4,
+     MMVQ_PARAMETERS_GB10,
+-    MMVQ_PARAMETERS_ORIN
++    MMVQ_PARAMETERS_ORIN,
++    MMVQ_PARAMETERS_INTEL_OCU, // Intel GPUs through OpenCuda (CUDA -> SPIR-V / OpenCL)
+ };
+ 
+ static constexpr __device__ mmvq_parameter_table_id get_device_table_id() {
+-#if defined(RDNA4)
++#if defined(OCU_SPIRV_PATH)
++    return MMVQ_PARAMETERS_INTEL_OCU;
++#elif defined(RDNA4)
+     return MMVQ_PARAMETERS_RDNA4;
+ #elif defined(RDNA3_0)
+     return MMVQ_PARAMETERS_RDNA3_0;
+@@ -124,6 +127,10 @@
+ }
+ 
+ static __host__ mmvq_parameter_table_id get_device_table_id(int cc) {
++#if defined(OCU_OPENCL_HOST_PASS)
++    GGML_UNUSED(cc);
++    return MMVQ_PARAMETERS_INTEL_OCU;
++#endif
+     if (GGML_CUDA_CC_IS_RDNA4(cc)) {
+         return MMVQ_PARAMETERS_RDNA4;
+     }
+@@ -623,6 +630,12 @@
+     if (table_id == MMVQ_PARAMETERS_ORIN) {
+         return calc_nwarps(type, ncols_dst, MMVQ_PARAMETERS_GENERIC);
+     }
++    if (table_id == MMVQ_PARAMETERS_INTEL_OCU) {
++        // Arc Pro B70 (Xe2), 32-wide sub-groups: two warps for one column, one for more; fewer
++        // cross-warp reductions through shared memory (Qwen3.6-35B-A3B IQ3_S tg128 80.4 -> 99.6 t/s).
++        GGML_UNUSED(type);
++        return ncols_dst == 1 ? 2 : 1;
++    }
+     return 1;
+ }
+ 
+@@ -641,6 +654,13 @@
+ }
+ 
+ static constexpr __host__ __device__ int calc_rows_per_block(ggml_type type, int ncols_dst, int table_id, bool small_k = false, int nwarps = 1) {
++    if (table_id == MMVQ_PARAMETERS_INTEL_OCU) {
++        GGML_UNUSED(type);
++        if (ncols_dst == 1) {
++            return small_k ? nwarps : 2;
++        }
++        return ncols_dst <= 8 ? 2 : 1;
++    }
+     if (table_id == MMVQ_PARAMETERS_GENERIC || table_id == MMVQ_PARAMETERS_GCN || table_id == MMVQ_PARAMETERS_TURING || table_id == MMVQ_PARAMETERS_GB10 || table_id == MMVQ_PARAMETERS_RDNA1) {
+         switch (ncols_dst) {
+             case 1:
+diff -ru llama-ocu-src/ggml/src/ggml-cuda/vecdotq.cuh llama-ocu-src-vdn2/ggml/src/ggml-cuda/vecdotq.cuh
+--- ggml/src/ggml-cuda/vecdotq.cuh	2026-11-30 15:52:06.000000000 +0000
++++ ggml/src/ggml-cuda/vecdotq.cuh	2026-12-03 03:11:35.809700520 +0000
+@@ -2,6 +2,17 @@
+ 
+ #include "common.cuh"
+ 
++#if defined(OCU_SPIRV_PATH)
++static __device__ __forceinline__ float2 ocu_vd_h22f2(const half2 h) {
++    return make_float2(__ocu_half2float_native(__low2half(h)), __ocu_half2float_native(__high2half(h)));
++}
++#define OCU_VD_NATIVE_H2F 1
++#define __low2float(x)    __ocu_half2float_native(__low2half(x))
++#define __high2float(x)   __ocu_half2float_native(__high2half(x))
++#define __half22float2(x) ocu_vd_h22f2(x)
++#define __half2float(x)   __ocu_half2float_native(x)
++#endif
++
+ #include <cstdint>
+ 
+ static __device__ __forceinline__ int get_int_b1(const void * x, const int & i32) {
+@@ -54,7 +65,7 @@
+     uint32_t res_y     = ggml_hip_perm(v_odd_high, v_odd_low, mask_odd);
+ 
+     return make_int2(res_x, res_y);
+-#elif !defined(GGML_USE_MUSA)
++#elif !defined(GGML_USE_MUSA) && !defined(OCU_SPIRV_PATH)
+     // CUDA does not have an instruction for selecting bytes with 4 bit indices.
+     // However, __byte_perm is an instruction that selects bytes with 3 bit indices that can be used instead.
+     const uint32_t * table32 = (const uint32_t *) table;
+@@ -987,9 +998,16 @@
+     // iqs = 8...11 -> bq8_offset = 4, want q4_offset = 64, 68, 72, 76
+     // iqs = 12..15 -> bq8_offset = 6, want q4_offset = 96, 100, 104, 108
+ 
++#if defined(OCU_SPIRV_PATH)
++    // contiguous: lane l of a sub-block pair reads bytes 8*l .. 8*l+7 of its 32 (Intel: one wide load per 16 lanes)
++    const int * q4 = (const int *)(bq4_K->qs + 16 * bq8_offset + 8 * ((iqs/2)%4));
++    v[0] = q4[0];
++    v[1] = q4[1];
++#else
+     const int * q4 = (const int *)(bq4_K->qs + 16 * bq8_offset + 4 * ((iqs/2)%4));
+     v[0] = q4[0];
+     v[1] = q4[4];
++#endif
+ 
+     // branchless so nvcc can hoist this out of the ncols_dst loop
+     const uint16_t * scales = (const uint16_t *)bq4_K->scales;
+@@ -1012,9 +1030,15 @@
+         const block_q8_1 * bq8i = bq8_1 + bq8_offset + i;
+         d8[i] = __low2float(bq8i->ds);
+ 
++#if defined(OCU_SPIRV_PATH)
++        const int * q8 = (const int *)bq8i->qs + 2*((iqs/2)%4);
++        u[2*i+0] = q8[0];
++        u[2*i+1] = q8[1];
++#else
+         const int * q8 = (const int *)bq8i->qs + ((iqs/2)%4);
+         u[2*i+0] = q8[0];
+         u[2*i+1] = q8[4];
++#endif
+     }
+ 
+     return vec_dot_q4_K_q8_1_impl_vmmq(v, u, sc, m, bq4_K->dm, d8);
+@@ -1031,6 +1055,16 @@
+     float d8[QR5_K];
+ 
+     const int bq8_offset = QR5_K * ((iqs/2) / (QI8_1/2));
++#if defined(OCU_SPIRV_PATH)
++    const int * ql = (const int *)(bq5_K->qs + 16 * bq8_offset + 8 * ((iqs/2)%4));
++    const int * qh = (const int *)(bq5_K->qh + 8 * ((iqs/2)%4));
++
++    vl[0] = ql[0];
++    vl[1] = ql[1];
++
++    vh[0] = qh[0] >> bq8_offset;
++    vh[1] = qh[1] >> bq8_offset;
++#else
+     const int * ql = (const int *)(bq5_K->qs + 16 * bq8_offset + 4 * ((iqs/2)%4));
+     const int * qh = (const int *)(bq5_K->qh + 4 * ((iqs/2)%4));
+ 
+@@ -1039,6 +1073,7 @@
+ 
+     vh[0] = qh[0] >> bq8_offset;
+     vh[1] = qh[4] >> bq8_offset;
++#endif
+ 
+     // same as q4_K
+     const uint16_t * scales = (const uint16_t *)bq5_K->scales;
+@@ -1063,9 +1098,15 @@
+         const block_q8_1 * bq8i = bq8_1 + bq8_offset + i;
+         d8[i] = __low2float(bq8i->ds);
+ 
++#if defined(OCU_SPIRV_PATH)
++        const int * q8 = (const int *)bq8i->qs + 2*((iqs/2)%4);
++        u[2*i+0] = q8[0];
++        u[2*i+1] = q8[1];
++#else
+         const int * q8 = (const int *)bq8i->qs + ((iqs/2)%4);
+         u[2*i+0] = q8[0];
+         u[2*i+1] = q8[4];
++#endif
+     }
+ 
+     return vec_dot_q5_K_q8_1_impl_vmmq(vl, vh, u, sc, m, bq5_K->dm, d8);
+@@ -1441,3 +1482,11 @@
+     const float d = __half2float(bq4->d) * __low2float(bq8_1[iqs/4].ds);
+     return d * sumi;
+ }
++
++#if defined(OCU_VD_NATIVE_H2F)
++#undef __low2float
++#undef __high2float
++#undef __half22float2
++#undef __half2float
++#undef OCU_VD_NATIVE_H2F
++#endif
