@@ -1562,7 +1562,7 @@ extern "C" cublasStatus_t ocublasGemmNF4(cublasHandle_t h, int M, int N, int K, 
     return st == OCU_OK ? CUBLAS_STATUS_SUCCESS : CUBLAS_STATUS_NOT_SUPPORTED;
 }
 
-/* ---- OpenGPU extension: grouped (mixture-of-experts) GEMM with GGML Q4_K / Q5_K weights ---- */
+/* ---- OpenGPU extension: grouped (mixture-of-experts) GEMM with GGML Q4_K / Q5_K / IQ2_S / IQ3_S weights ---- */
 static cublasStatus_t grouped_qk(cublasHandle_t h, ocu_dtype wdt, int E, int R, int N, int K, const void *A, int lda,
                                  const void *W, long long w_expert_stride, const int *idx, float *C, int c_rows, int ldc)
 {
@@ -1587,7 +1587,8 @@ static cublasStatus_t grouped_qk(cublasHandle_t h, ocu_dtype wdt, int E, int R, 
     a.dtype = OCU_DT_F16; a.rank = 2; a.shape[0] = R; a.shape[1] = K; a.stride[0] = lda; a.stride[1] = 1;
     w.dtype = wdt; w.rank = 3; w.shape[0] = E; w.shape[1] = N; w.shape[2] = K;
     w.stride[0] = w_expert_stride / bsz; w.stride[1] = K / 256; w.stride[2] = 1;
-    x.dtype = OCU_DT_I32; x.rank = 1; x.shape[0] = (long long)E + 1 + R; x.stride[0] = 1;
+    const long long grid_words = wdt == OCU_DT_IQ2_S ? 2048 : wdt == OCU_DT_IQ3_S ? 512 : 0;   // codebook after idx
+    x.dtype = OCU_DT_I32; x.rank = 1; x.shape[0] = (long long)E + 1 + R + grid_words; x.stride[0] = 1;
     c.dtype = OCU_DT_F32; c.rank = 2; c.shape[0] = c_rows; c.shape[1] = N; c.stride[0] = ldc; c.stride[1] = 1;
     std::lock_guard<std::mutex> guard(h->plans_lock);
     op_submission s;
@@ -2495,3 +2496,17 @@ cublasStatus_t cublasDotcEx(cublasHandle_t handle, int n, const void *x, cudaDat
 }
 
 } /* extern "C" */
+
+extern "C" cublasStatus_t ocublasGemmGroupedIQ2S(cublasHandle_t h, int E, int R, int N, int K, const void *A, int lda,
+                                                 const void *W, long long w_expert_stride, const int *idx, float *C,
+                                                 int c_rows, int ldc)
+{
+    return grouped_qk(h, OCU_DT_IQ2_S, E, R, N, K, A, lda, W, w_expert_stride, idx, C, c_rows, ldc);
+}
+
+extern "C" cublasStatus_t ocublasGemmGroupedIQ3S(cublasHandle_t h, int E, int R, int N, int K, const void *A, int lda,
+                                                 const void *W, long long w_expert_stride, const int *idx, float *C,
+                                                 int c_rows, int ldc)
+{
+    return grouped_qk(h, OCU_DT_IQ3_S, E, R, N, K, A, lda, W, w_expert_stride, idx, C, c_rows, ldc);
+}

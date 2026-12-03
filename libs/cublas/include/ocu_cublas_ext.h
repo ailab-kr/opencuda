@@ -44,6 +44,16 @@ cublasStatus_t ocublasGemmGroupedQ4K(cublasHandle_t handle, int E, int R, int N,
 cublasStatus_t ocublasGemmGroupedQ5K(cublasHandle_t handle, int E, int R, int N, int K, const void *A, int lda,
                                      const void *W, long long w_expert_stride, const int *idx, float *C,
                                      int c_rows, int ldc);
+/* The same with GGML IQ2_S (82-byte blocks) / IQ3_S (110-byte blocks) weights. Their values come from GGML's
+   codebooks, which the caller appends to idx: idx is int32 [E + 1 + R + 2048] with iq2s_grid (1024 x 8 bytes)
+   for IQ2_S, [E + 1 + R + 512] with iq3s_grid (512 x 4 bytes) for IQ3_S. Blocks need only 2-byte alignment. */
+#define OCU_CUBLAS_HAVE_GROUPED_IQ_GEMM 1
+cublasStatus_t ocublasGemmGroupedIQ2S(cublasHandle_t handle, int E, int R, int N, int K, const void *A, int lda,
+                                      const void *W, long long w_expert_stride, const int *idx, float *C,
+                                      int c_rows, int ldc);
+cublasStatus_t ocublasGemmGroupedIQ3S(cublasHandle_t handle, int E, int R, int N, int K, const void *A, int lda,
+                                      const void *W, long long w_expert_stride, const int *idx, float *C,
+                                      int c_rows, int ldc);
 #ifdef __cplusplus
 }
 #endif
