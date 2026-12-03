@@ -295,3 +295,39 @@ results do not change (MUL_MAT_ID 1097/1097).
 A grouped kernel for the few Q6_K expert matrices (`q6k_grouped_rejected.patch`, the
 byte-load IQ kernel with a Q6_K branch) was correct but twice as slow as llama.cpp's MMQ
 (2742 vs 1317 us; 210-byte blocks are only 2-byte aligned): not used.
+## Exp 22-24 (same day): token generation, attempts that lost
+
+All kept as scripts, none used (27B tg128 stays 23.4 t/s, 95% of SYCL; per matrix-vector
+product the gap to SYCL is Q4_K +7%, Q5_K +6-9%, IQ4_XS +7-14%, Q6_K +23%):
+
+- `mk_iq4sel_llama.py`: IQ4_NL / IQ4_XS table lookups by selects on four constants instead
+  of byte loads: no change per product, 27B tg 23.4 -> 23.0.
+- `mk_b2_llama.py`: `get_int_b2` (2-byte aligned blocks: q6_K, q8_0, q4_0, ...) as one
+  4-byte load: the driver splits it into bytes, 3x slower (q6_K 157 -> 474 us).
+- `mk_favec_llama.py`: the vector FlashAttention kernel for one or two query rows: 45.7 ->
+  136.8 us a call on the 27B, slower everywhere.
+
+## Exp 25 (same day): three more architectures
+
+Gemma-3-1B, Llama-3.2-1B, LFM2-1.2B (hybrid convolution), Q4_K_M from Hugging Face
+(`exp25_compat.sh`): all run, perplexity over 20 chunks of the docs text equal to SYCL's
+to four digits (20.7050 / 20.7065, 17.0593 / 17.0598, 13.4648 / 13.4643). Speed against
+SYCL (pp512 / tg128): Gemma 68% / 1.65x, Llama 72% / 89%, LFM2 82% / 92%. With FA on and
+long prompts the gap was large (Llama pp4096 8218 vs 18999 t/s): llama.cpp's tile
+FlashAttention ran at 2.4 TFLOPS (890 us of 33 ms per pp512 pass).
+
+## Exp 26 (same day): FlashAttention on XMX
+
+`OCU_OP_ATTENTION` / `ocublasAttentionF16` (OpenGPU), prototype `fa_kernel.cl` /
+`fa_proto.c`; llama.cpp routes FLASH_ATTN_EXT with 16 or more query rows to it
+(`mk_fa_llama.py`). FLASH_ATTN_EXT 4465/4465, perplexity unchanged.
+
+| prompt t/s, FA on | before | XMX attention | SYCL |
+|---|---|---|---|
+| Llama-3.2-1B pp512 / pp4096 | 14212 / 8218 | **18496 / 16554** | 20977 / 18999 |
+| Gemma-3-1B pp512 / pp4096 | 10794 / - | 11322 / 11642 | 15982 / - |
+| Qwen3.6 UD-Q4_K_XL pp512 / pp4096 | 3037 / 2472 | **3263 / 3089** | 3236 / 3224 |
+| Qwen3.8-27B pp512 / pp4096 | - | 930 / 883 | - |
+
+Standalone (causal, 512 queries): D 64 x 512 keys 114 us (tile kernel 890); D 128 x 4096
+keys 26.7 TFLOPS; D 256 runs short of registers (2.3-4.4 ms at 4096 keys): next.
