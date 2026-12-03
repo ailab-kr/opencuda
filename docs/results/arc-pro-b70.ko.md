@@ -106,6 +106,19 @@ OpenCuda가 빌드하지 못하는 주된 이유는 아직 없는 라이브러�
 
 같은 빌드의 `test-backend-ops -b CUDA0`: SOFT_MAX 215/215, RMS_NORM 121/121, MUL_MAT 2724/2724, GET_ROWS 228/228, CPY 286/286, ROPE 514/514, ADD 173/173, MUL 143/143, SUM_ROWS 11/11, SUM 10/10, ARGMAX 7/7, ARGSORT 98/98, 머리 크기 128의 FLASH_ATTN_EXT 859/859. FlashAttention은 상류에 제안한 수정(llvm/llvm-project#246644, `compiler/spirv/clang-hipspv-kernel-address.patch`)을 넣은 Clang으로 빌드된다. FLASH_ATTN_EXT 전체로는 IGC 2.41에서 4178/4370이 통과하고, 나머지 192개는 IGC 2.41의 자동 큰 레지스터 파일 모드 문제로 좁혀졌다(IGC 2.42로 확인한 경우는 맞게 컴파일된다. 스레드당 레지스터 256개로 강제하면 여전히 일부가 비결정적으로 틀린다).
 
+### SYCL 백엔드와 비교, 2026-12-03
+
+llama.cpp 559afe3에 llama.cpp 변경 하나: OpenCuda가 컴파일한 코드용 행렬-벡터 실행 모양(블록당 워프 4개 대신 워프 2개·행 2개, `experiments/2026-12-03/llama-mmvq-intel-ocu.patch`). FA 켬, `OCU_COMPUTE_CAPABILITY=7.0`. SYCL은 FA 끔(여기서 더 빠른 설정). `llama-bench -p 512 -n 128 -r 5`, 번갈아 두 번:
+
+| 모델 | OpenCuda pp512 | SYCL pp512 | OpenCuda tg128 | SYCL tg128 |
+|---|---|---|---|---|
+| Qwen3.6-35B-A3B UD-IQ3_S | 1,848 / 1,850 | 2,402 / 2,386 | 99.4 / 99.5 | 97.8 / 96.8 |
+| Inkling-2-Mini Q4_K_M | 551 / 552 | 414 / 415 | 49.9 / 49.9 | 46.6 / 47.2 |
+| Qwen3.6-35B-A3B UD-Q4_K_XL | 1,318 / 1,324 | 3,194 / 3,184 | 98.3 / 98.3 | 105.9 / 106.1 |
+| Qwen3-0.6B Q8_0 | 14,245 / 14,253 | 17,907 / 18,932 | 286.8 / 284.4 | 398.7 / 399.3 |
+
+실행 모양만으로 Qwen3.6 IQ3_S 생성이 80.4에서 99.6 t/s로, Inkling이 44.9에서 50.0으로 올랐다. 이 변경으로 MUL_MAT 2815/2815, MUL_MAT_ID 1097/1097 통과. 남은 것: 긴 프롬프트에서 q4_K MoE 행렬곱(MMQ), 그리고 커널 실행 한 번에 드는 호스트 비용(3.6 us, 토큰당 약 560번)이 작은 모델을 묶는다. 자세한 내용과 다른 시도, 스크립트: [experiments/2026-12-03](experiments/2026-12-03/README.md).
+
 ## GPU에서의 실행 라이브러리·라이브러리 시험
 
 OpenCuda용으로 쓴 시험을 B70에서(SPIR-V 경로): 기호 복사(`rt_symbols` 32/32), 통합 메모리(`rt_managed` 45/45), 커널이 직접 쓰는 고정 호스트 메모리(`rt_pinned_mapped` 21/21), 메모리 API(`rt_mem` 49/49), 짧은 마지막 워프를 포함한 워프 셔플·투표(`rt_warp_lang` 346/346), `__half2` 비교(`rt_half2_cmp` 7073/7073), 변환·수학 내장 함수(`rt_math_ext_gpu` 71/71), double erf·erfc(`rt_erf_gpu`: 최대 0.58·3.25ulp, 문서 한도 2·5), 큰 커널 인자(`rt_big_args` 8/8), 메모리 풀(`rt_mempool` 275/275), CUB 쌍·반복자(`rt_cub_kvp` 120/120, `rt_cub_iter` 13/13), cuBLAS 정확도(`cublas_accuracy` 1959/1959, int8 GEMM 정확), cuBLASLt(`cublaslt_matmul` 101/101), cuBLAS 1·2단계(`cublas_level1` 301/301). CPU 경로 묶음(`ctest`) 209/209.

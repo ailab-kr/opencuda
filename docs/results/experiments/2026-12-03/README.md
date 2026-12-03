@@ -1,0 +1,116 @@
+# Experiment scripts and results, 2026-12-03 (exp 10: closing the gap to SYCL)
+
+One night of llama.cpp work on the Intel Arc Pro B70 (Linux 7.0 xe, compute-runtime
+26.35, oneAPI 2026.2), comparing llama.cpp's CUDA back end through OpenCuda with
+llama.cpp's SYCL back end on the same machine. The scripts were run by hand and
+assume that machine's layout (`~/llama-ocu-src` llama.cpp 559afe3, `~/llama-scale`
+the SYCL build, models under `~/night`, `~/exp1`, `~/exp8`); they are kept as a
+record of what was measured, not as tools. One GPU job ran at a time, and every
+script stops at the first device fault record (none appeared).
+
+Models: Qwen3-0.6B Q8_0 ("q06"), Qwen3.6-35B-A3B UD-IQ3_S and UD-Q4_K_XL (MoE),
+Inkling-2-Mini Q4_K_M (MoE). OpenCuda builds use `OCU_COMPUTE_CAPABILITY=7.0`,
+`CMAKE_CUDA_ARCHITECTURES=61`.
+
+## Main result: llama.cpp's matrix-vector launch shape
+
+Token generation spends 25-60 % of its GPU time in `mul_mat_vec_q` (mmvq). llama.cpp
+picks the number of warps per block and rows per block from a per-architecture
+table; through OpenCuda both the host and the device side pick GENERIC (4 warps
+for one column). Forcing each table, then custom shapes (`exp10_mv.sh`,
+`exp10_mv2.sh`, `exp10_mvb.sh`), tg128 t/s, FA on, `-r 3`:
+
+| mmvq shape | q06 | Qwen3.6 IQ3_S | Inkling Q4_K_M | Qwen3.6 Q4_K_XL |
+|---|---|---|---|---|
+| GENERIC (today) | 269.9 | 80.4 | 44.9 | 82.8 |
+| ORIN | 273.1 | 85.2 | 45.3 | 85.0 |
+| RDNA4 | 220.0 | 75.2 | 38.6 | 66.6 |
+| TURING | 270.1 | 85.9 | 47.6 | 89.8 |
+| GCN | 291.7 | 96.0 | 48.3 | 94.0 |
+| c2122 (chosen) | 287.2 | **99.6** | **50.0** | **98.3** |
+| c1111 | 281.7 | 99.7 | 46.4 ± 4.4 | 97.0 |
+| c1121 | 272.5 | 99.2 | 50.7 | 98.1 |
+| c2211 | 292.1 | 96.3 | 48.3 | 94.0 |
+| SYCL back end (`exp10_fa.sh`, FA off) | 399.5 | 98.3 | 47.1 | — |
+
+`cABCDE`: A, B, C warps per block for 1, 2-4 and 5-8 columns; D, E rows per block
+for 1 and 2-8 columns. Fewer warps per block (fewer cross-warp reductions through
+shared memory) is what helps on this GPU; two rows per block for one column
+helps the MoE models further. `llama-mmvq-intel-ocu.patch` (made by
+`mk_mmvq_patch.py`) adds this shape to llama.cpp as its own table, chosen when the
+code is compiled by OpenCuda (`OCU_SPIRV_PATH` in the device pass,
+`OCU_OPENCL_HOST_PASS` in the host pass). The confirming run (`exp10_confirm.sh`)
+is in the next section.
+
+## Confirming run
+
+(`exp10_confirm.sh` and `exp10_confirm2.sh`: pristine 559afe3 + the patch only, FA
+on; `test-backend-ops` MUL_MAT and MUL_MAT_ID; then pp512 and tg128 with `-r 5`,
+OpenCuda and SYCL alternating for two rounds, SYCL with FA off, its faster setting
+here.)
+
+Correctness with the patch: MUL_MAT 2815/2815, MUL_MAT_ID 1097/1097.
+
+| model | OpenCuda pp512 | SYCL pp512 | OpenCuda tg128 | SYCL tg128 | tg, OpenCuda / SYCL |
+|---|---|---|---|---|---|
+| Qwen3.6-35B-A3B UD-IQ3_S | 1,848 / 1,850 | 2,402 / 2,386 | 99.4 / 99.5 | 97.8 / 96.8 | **1.02** |
+| Inkling-2-Mini Q4_K_M | 551 / 552 | 414 / 415 | 49.9 / 49.9 | 46.6 / 47.2 | **1.06** |
+| Qwen3.6-35B-A3B UD-Q4_K_XL | 1,318 / 1,324 | 3,194 / 3,184 | 98.3 / 98.3 | 105.9 / 106.1 | 0.93 |
+| Qwen3-0.6B Q8_0 | 14,245 / 14,253 | 17,907 / 18,932 | 286.8 / 284.4 | 398.7 / 399.3 | 0.72 |
+
+Before the night (FA off, GENERIC mmvq, same toolkit apart from this branch's
+fixes): tg 80.6 / 46.1 / 82.8 (FA on) / 288 and pp 1,894 / 486 / — / 14,959 for the
+same rows.
+Generation is now at or above SYCL on the two larger MoE models in IQ3_S and
+Q4_K_M; prompt processing is ahead on Inkling (FlashAttention) and behind on the
+Qwen models, most of all with Q4_K_XL (41 %), where the q4_K MoE matrix product
+(MMQ, MUL_MAT_ID) is the slow part (5-10 times SYCL's time per op at 256-512
+tokens). Qwen3-0.6B is bound by the host's launch cost (below).
+
+## Other things tried
+
+- **FlashAttention** (`exp10_fa.sh`; Clang with llvm/llvm-project#246644 and the
+  cu2spv `entry:` label fix): FLASH_ATTN_EXT with head size 128, 881 cases OK, 0
+  failed. pp512/tg128 against FA off: Inkling 484 → 561 (SYCL 414) and tg 45.7 →
+  44.4; Qwen3.6 IQ3_S 1875 → 1824; q06 11,616 → 12,851 and tg 292 → 271. FA helps
+  long prompts on Inkling only. After the 128 cases finished, the process did not
+  exit (below).
+- **GGML_CUDA_FORCE_CUBLAS** (dequantize, then OpenCuda's XMX GEMM instead of
+  MMQ): Inkling pp512 561 → 707, q06 12,851 → 14,205, but Qwen3.6 IQ3_S 1824 → 667
+  (its dequantize-to-f16 path is slow). Not used.
+- **Register file** (`exp10_grf.sh`): default, 128, 256 and no per-kernel split:
+  q4_K / q6_K / iq4_xs matrix-vector times within noise, except 256 registers,
+  slower for q4_K and q6_K at one column.
+- **Multiprocessor count** reported to llama.cpp (`exp10_mp.sh`, 64-256): pp512
+  unchanged.
+- **Queue profiling off** (an `OCU_OPENCL_PROFILING=0` experiment, not kept): tg
+  unchanged (q06 285 vs 280-283, Qwen3.6 99.4-99.7 both ways).
+- **One driver event per 64 launches instead of one per launch** (an
+  `OCU_OPENCL_EVENT_EVERY` experiment, not kept): tg unchanged (q06 283.5 / 278.1
+  vs 281.6 / 282.3, Qwen3.6 99.7 / 99.6 vs 99.6 / 99.2).
+- **Host side** (`exp10_host.sh`): a kernel launch costs 3.6 us on the host (2.5 us
+  of it in `clEnqueueNDRangeKernel`); q06 generation makes about 560 launches per
+  token, about 2 ms of a 3.5 ms token. This, not the kernels, is what keeps q06 at
+  about 70 % of SYCL; CUDA graphs (not implemented in OpenCuda) or a lighter
+  submission path would be the way to it.
+- **f16 GEMM** (`gbench.cu`): 512 x 4096 x 14336 runs in 0.55 ms (about 110
+  TFLOPS) including the split-K reduction. The trace had listed only the
+  reduction under the GEMM's name and shown the GEMM as an idle gap; fixed in this
+  branch.
+- **Per-op comparison** (`test-backend-ops perf`): single-matrix timings for small
+  shapes are dominated by the GPU's cache (SYCL's 4096 x 4096 q4_0 at 7 us is 1.3
+  TB/s), so they overstate the gaps that show in full models.
+
+## Seen and not resolved
+
+- **Exit-time hang or segfault**: some llama-bench / test-backend-ops runs printed
+  their results and then crashed (SIGSEGV) or stopped with every thread waiting
+  on a futex, 9 of about 100 runs, all with binaries built that night. Under gdb, with
+  a signal handler preloaded, and with an empty driver compiler cache (three cold
+  runs) it did not happen again. The working hypothesis is OpenCuda's background
+  module builds (`OCU_PREBUILD_THREADS`) still compiling while the process exits;
+  not shown yet.
+- **`InvalidModule: ... unknown extension 'SPV_KHR_integer_dot_product'`**: printed
+  by the driver for one module of the FlashAttention build (Clang/LLVM main), right
+  before the hang above. The modules that use `__dp4a` and were built with LLVM 23
+  load fine.

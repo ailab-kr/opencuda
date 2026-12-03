@@ -1,0 +1,57 @@
+--- a/ggml/src/ggml-cuda/mmvq.cu	2026-12-02 20:22:16.319804679 +0000
++++ b/ggml/src/ggml-cuda/mmvq.cu	2026-12-02 20:22:16.333893192 +0000
+@@ -98,11 +98,14 @@
+     MMVQ_PARAMETERS_RDNA3_0,
+     MMVQ_PARAMETERS_RDNA4,
+     MMVQ_PARAMETERS_GB10,
+-    MMVQ_PARAMETERS_ORIN
++    MMVQ_PARAMETERS_ORIN,
++    MMVQ_PARAMETERS_INTEL_OCU, // Intel GPUs through OpenCuda (CUDA -> SPIR-V / OpenCL)
+ };
+ 
+ static constexpr __device__ mmvq_parameter_table_id get_device_table_id() {
+-#if defined(RDNA4)
++#if defined(OCU_SPIRV_PATH)
++    return MMVQ_PARAMETERS_INTEL_OCU;
++#elif defined(RDNA4)
+     return MMVQ_PARAMETERS_RDNA4;
+ #elif defined(RDNA3_0)
+     return MMVQ_PARAMETERS_RDNA3_0;
+@@ -124,6 +127,10 @@
+ }
+ 
+ static __host__ mmvq_parameter_table_id get_device_table_id(int cc) {
++#if defined(OCU_OPENCL_HOST_PASS)
++    GGML_UNUSED(cc);
++    return MMVQ_PARAMETERS_INTEL_OCU;
++#endif
+     if (GGML_CUDA_CC_IS_RDNA4(cc)) {
+         return MMVQ_PARAMETERS_RDNA4;
+     }
+@@ -623,6 +630,12 @@
+     if (table_id == MMVQ_PARAMETERS_ORIN) {
+         return calc_nwarps(type, ncols_dst, MMVQ_PARAMETERS_GENERIC);
+     }
++    if (table_id == MMVQ_PARAMETERS_INTEL_OCU) {
++        // Arc Pro B70 (Xe2), 32-wide sub-groups: two warps for one column, one for more; fewer
++        // cross-warp reductions through shared memory (Qwen3.6-35B-A3B IQ3_S tg128 80.4 -> 99.6 t/s).
++        GGML_UNUSED(type);
++        return ncols_dst == 1 ? 2 : 1;
++    }
+     return 1;
+ }
+ 
+@@ -641,6 +654,13 @@
+ }
+ 
+ static constexpr __host__ __device__ int calc_rows_per_block(ggml_type type, int ncols_dst, int table_id, bool small_k = false, int nwarps = 1) {
++    if (table_id == MMVQ_PARAMETERS_INTEL_OCU) {
++        GGML_UNUSED(type);
++        if (ncols_dst == 1) {
++            return small_k ? nwarps : 2;
++        }
++        return ncols_dst <= 8 ? 2 : 1;
++    }
+     if (table_id == MMVQ_PARAMETERS_GENERIC || table_id == MMVQ_PARAMETERS_GCN || table_id == MMVQ_PARAMETERS_TURING || table_id == MMVQ_PARAMETERS_GB10 || table_id == MMVQ_PARAMETERS_RDNA1) {
+         switch (ncols_dst) {
+             case 1:
