@@ -1,4 +1,4 @@
-diff -ru llama-ocu-src/ggml/src/ggml-cuda/fattn.cu llama-ocu-src-q8dw/ggml/src/ggml-cuda/fattn.cu
+diff -ru llama-ocu-src/ggml/src/ggml-cuda/fattn.cu llama-ocu-src-b2dw/ggml/src/ggml-cuda/fattn.cu
 --- ggml/src/ggml-cuda/fattn.cu	2026-11-30 15:52:06.000000000 +0000
 +++ ggml/src/ggml-cuda/fattn.cu	2026-12-03 10:39:38.141491125 +0000
 @@ -900,8 +900,58 @@
@@ -60,7 +60,7 @@ diff -ru llama-ocu-src/ggml/src/ggml-cuda/fattn.cu llama-ocu-src-q8dw/ggml/src/g
      switch (ggml_cuda_get_best_fattn_kernel(ggml_cuda_get_device(), dst)) {
          case BEST_FATTN_KERNEL_NONE:
              GGML_ABORT("fatal error");
-diff -ru llama-ocu-src/ggml/src/ggml-cuda/ggml-cuda.cu llama-ocu-src-q8dw/ggml/src/ggml-cuda/ggml-cuda.cu
+diff -ru llama-ocu-src/ggml/src/ggml-cuda/ggml-cuda.cu llama-ocu-src-b2dw/ggml/src/ggml-cuda/ggml-cuda.cu
 --- ggml/src/ggml-cuda/ggml-cuda.cu	2026-11-30 15:52:06.000000000 +0000
 +++ ggml/src/ggml-cuda/ggml-cuda.cu	2026-12-03 11:20:42.014795612 +0000
 @@ -2126,6 +2126,49 @@
@@ -125,7 +125,7 @@ diff -ru llama-ocu-src/ggml/src/ggml-cuda/ggml-cuda.cu llama-ocu-src-q8dw/ggml/s
      switch (compute_type) {
          case GGML_TYPE_F32:
              ggml_cuda_mul_mat_cublas_impl<GGML_TYPE_F32>(ctx, src0, src1, dst);
-diff -ru llama-ocu-src/ggml/src/ggml-cuda/mmq.cu llama-ocu-src-q8dw/ggml/src/ggml-cuda/mmq.cu
+diff -ru llama-ocu-src/ggml/src/ggml-cuda/mmq.cu llama-ocu-src-b2dw/ggml/src/ggml-cuda/mmq.cu
 --- ggml/src/ggml-cuda/mmq.cu	2026-11-30 15:52:06.000000000 +0000
 +++ ggml/src/ggml-cuda/mmq.cu	2026-12-03 09:12:05.769676080 +0000
 @@ -161,6 +161,94 @@
@@ -275,7 +275,7 @@ diff -ru llama-ocu-src/ggml/src/ggml-cuda/mmq.cu llama-ocu-src-q8dw/ggml/src/ggm
      // gate/up activations are broadcast across experts (ne11 == 1): quantize each token once and
      // scatter to its slots. ids_src1 then holds the inverse map (token slot -> compact row).
      const bool dedup_bcast = ne11 == 1 && n_expert_used > 1;
-diff -ru llama-ocu-src/ggml/src/ggml-cuda/mmvq.cu llama-ocu-src-q8dw/ggml/src/ggml-cuda/mmvq.cu
+diff -ru llama-ocu-src/ggml/src/ggml-cuda/mmvq.cu llama-ocu-src-b2dw/ggml/src/ggml-cuda/mmvq.cu
 --- ggml/src/ggml-cuda/mmvq.cu	2026-11-30 15:52:06.000000000 +0000
 +++ ggml/src/ggml-cuda/mmvq.cu	2026-12-02 21:00:32.297892696 +0000
 @@ -98,11 +98,14 @@
@@ -333,7 +333,7 @@ diff -ru llama-ocu-src/ggml/src/ggml-cuda/mmvq.cu llama-ocu-src-q8dw/ggml/src/gg
      if (table_id == MMVQ_PARAMETERS_GENERIC || table_id == MMVQ_PARAMETERS_GCN || table_id == MMVQ_PARAMETERS_TURING || table_id == MMVQ_PARAMETERS_GB10 || table_id == MMVQ_PARAMETERS_RDNA1) {
          switch (ncols_dst) {
              case 1:
-diff -ru llama-ocu-src/ggml/src/ggml-cuda/sleep.cu llama-ocu-src-q8dw/ggml/src/ggml-cuda/sleep.cu
+diff -ru llama-ocu-src/ggml/src/ggml-cuda/sleep.cu llama-ocu-src-b2dw/ggml/src/ggml-cuda/sleep.cu
 --- ggml/src/ggml-cuda/sleep.cu	2026-11-30 15:52:06.000000000 +0000
 +++ ggml/src/ggml-cuda/sleep.cu	2026-12-03 08:50:13.507806270 +0000
 @@ -4,9 +4,15 @@
@@ -352,9 +352,9 @@ diff -ru llama-ocu-src/ggml/src/ggml-cuda/sleep.cu llama-ocu-src-q8dw/ggml/src/g
  }
  
  // a single thread is enough, the next kernel on the same stream cannot start before this one retires
-diff -ru llama-ocu-src/ggml/src/ggml-cuda/vecdotq.cuh llama-ocu-src-q8dw/ggml/src/ggml-cuda/vecdotq.cuh
+diff -ru llama-ocu-src/ggml/src/ggml-cuda/vecdotq.cuh llama-ocu-src-b2dw/ggml/src/ggml-cuda/vecdotq.cuh
 --- ggml/src/ggml-cuda/vecdotq.cuh	2026-11-30 15:52:06.000000000 +0000
-+++ ggml/src/ggml-cuda/vecdotq.cuh	2026-12-03 11:27:41.246099625 +0000
++++ ggml/src/ggml-cuda/vecdotq.cuh	2026-12-03 11:42:25.015428853 +0000
 @@ -2,6 +2,17 @@
  
  #include "common.cuh"
@@ -373,7 +373,21 @@ diff -ru llama-ocu-src/ggml/src/ggml-cuda/vecdotq.cuh llama-ocu-src-q8dw/ggml/sr
  #include <cstdint>
  
  static __device__ __forceinline__ int get_int_b1(const void * x, const int & i32) {
-@@ -54,7 +65,7 @@
+@@ -16,6 +27,13 @@
+ }
+ 
+ static __device__ __forceinline__ int get_int_b2(const void * x, const int & i32) {
++#if defined(OCU_SPIRV_PATH) && !defined(OCU_B2_SPLIT)
++    {
++        const uintptr_t a = (uintptr_t) x + 4*i32;
++        const uint32_t * w = (const uint32_t *) (a & ~(uintptr_t) 3);
++        return (a & 2) ? (int) ((w[0] >> 16) | (w[1] << 16)) : (int) w[0];
++    }
++#endif
+     const uint16_t * x16 = (const uint16_t *) x; // assume at least 2 byte alignment
+ 
+     int x32  = x16[2*i32 + 0] <<  0;
+@@ -54,7 +72,7 @@
      uint32_t res_y     = ggml_hip_perm(v_odd_high, v_odd_low, mask_odd);
  
      return make_int2(res_x, res_y);
@@ -382,7 +396,7 @@ diff -ru llama-ocu-src/ggml/src/ggml-cuda/vecdotq.cuh llama-ocu-src-q8dw/ggml/sr
      // CUDA does not have an instruction for selecting bytes with 4 bit indices.
      // However, __byte_perm is an instruction that selects bytes with 3 bit indices that can be used instead.
      const uint32_t * table32 = (const uint32_t *) table;
-@@ -882,11 +893,28 @@
+@@ -882,11 +900,28 @@
      int v[VDR_Q8_0_Q8_1_MMVQ];
      int u[VDR_Q8_0_Q8_1_MMVQ];
  
@@ -411,7 +425,7 @@ diff -ru llama-ocu-src/ggml/src/ggml-cuda/vecdotq.cuh llama-ocu-src-q8dw/ggml/sr
  
      return vec_dot_q8_0_q8_1_impl<float, VDR_Q8_0_Q8_1_MMVQ>(v, u, bq8_0->d, __low2half(bq8_1->ds));
  }
-@@ -987,9 +1015,16 @@
+@@ -987,9 +1022,16 @@
      // iqs = 8...11 -> bq8_offset = 4, want q4_offset = 64, 68, 72, 76
      // iqs = 12..15 -> bq8_offset = 6, want q4_offset = 96, 100, 104, 108
  
@@ -428,7 +442,7 @@ diff -ru llama-ocu-src/ggml/src/ggml-cuda/vecdotq.cuh llama-ocu-src-q8dw/ggml/sr
  
      // branchless so nvcc can hoist this out of the ncols_dst loop
      const uint16_t * scales = (const uint16_t *)bq4_K->scales;
-@@ -1012,9 +1047,15 @@
+@@ -1012,9 +1054,15 @@
          const block_q8_1 * bq8i = bq8_1 + bq8_offset + i;
          d8[i] = __low2float(bq8i->ds);
  
@@ -444,7 +458,7 @@ diff -ru llama-ocu-src/ggml/src/ggml-cuda/vecdotq.cuh llama-ocu-src-q8dw/ggml/sr
      }
  
      return vec_dot_q4_K_q8_1_impl_vmmq(v, u, sc, m, bq4_K->dm, d8);
-@@ -1031,6 +1072,16 @@
+@@ -1031,6 +1079,16 @@
      float d8[QR5_K];
  
      const int bq8_offset = QR5_K * ((iqs/2) / (QI8_1/2));
@@ -461,7 +475,7 @@ diff -ru llama-ocu-src/ggml/src/ggml-cuda/vecdotq.cuh llama-ocu-src-q8dw/ggml/sr
      const int * ql = (const int *)(bq5_K->qs + 16 * bq8_offset + 4 * ((iqs/2)%4));
      const int * qh = (const int *)(bq5_K->qh + 4 * ((iqs/2)%4));
  
-@@ -1039,6 +1090,7 @@
+@@ -1039,6 +1097,7 @@
  
      vh[0] = qh[0] >> bq8_offset;
      vh[1] = qh[4] >> bq8_offset;
@@ -469,7 +483,7 @@ diff -ru llama-ocu-src/ggml/src/ggml-cuda/vecdotq.cuh llama-ocu-src-q8dw/ggml/sr
  
      // same as q4_K
      const uint16_t * scales = (const uint16_t *)bq5_K->scales;
-@@ -1063,9 +1115,15 @@
+@@ -1063,9 +1122,15 @@
          const block_q8_1 * bq8i = bq8_1 + bq8_offset + i;
          d8[i] = __low2float(bq8i->ds);
  
@@ -485,7 +499,7 @@ diff -ru llama-ocu-src/ggml/src/ggml-cuda/vecdotq.cuh llama-ocu-src-q8dw/ggml/sr
      }
  
      return vec_dot_q5_K_q8_1_impl_vmmq(vl, vh, u, sc, m, bq5_K->dm, d8);
-@@ -1441,3 +1499,11 @@
+@@ -1441,3 +1506,11 @@
      const float d = __half2float(bq4->d) * __low2float(bq8_1[iqs/4].ds);
      return d * sumi;
  }

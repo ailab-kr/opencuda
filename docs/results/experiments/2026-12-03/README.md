@@ -357,3 +357,6 @@ In Qwen3.6 UD-Q4_K_XL's token generation the q8_0 matrix-vector products (attent
 `mk_q8dw_llama.py`: q8_0's two words per call from three 4-byte aligned loads and a shift. q8_0 17408 x 5120
 mat-vec 189.6 -> 171.4 us; tg128: Qwen3.6 UD-Q4_K_XL 101.5 -> **105.8** (SYCL 106.0), Qwen3-0.6B (q8_0) 282 ->
 **307**, Gemma-3-1B 245 -> 252, Qwen3.8-27B unchanged (23.4). MUL_MAT 2815/2815, MUL_MAT_ID 1097/1097.
+The same for every 2-byte aligned format (`mk_b2dw_llama.py`): `get_int_b2` as one 4-byte aligned load, or two and a
+shift when the word sits at 2 mod 4. Q6_K 17408 x 5120 mat-vec 157 -> 145 us; tg128 Qwen3.6 UD-IQ3_S 106.6 -> **109.1**
+(SYCL 97.3), Llama-3.2-1B 394.8 -> **408.1** (SYCL 435.9), Qwen3.8-27B 23.3 -> 23.5. MUL_MAT 2815/2815, MUL_MAT_ID 1097/1097.
