@@ -2906,6 +2906,106 @@ static const char k_q4kmoe_src[] =
 #endif
 #define OCU_Q4KMOE_SGN 8
 
+/* The same grouped product for GGML's IQ2_S (QT 22, 82-byte blocks) and IQ3_S (QT 21, 110-byte blocks).
+   Their values come from a codebook, which the caller puts after idx (IQ2_S: 1024 x 8 bytes, IQ3_S: 512 x 4
+   bytes); the kernel only knows the block layout. Blocks are 2-byte aligned: byte loads. */
+#if defined(__GNUC__)
+#pragma GCC diagnostic push
+#pragma GCC diagnostic ignored "-Woverlength-strings"
+#endif
+static const char k_iqmoe_src[] =
+    "#pragma OPENCL EXTENSION cl_khr_fp16 : enable\n"
+    "#pragma OPENCL EXTENSION cl_intel_subgroup_matrix_multiply_accumulate : enable\n"
+    "#pragma OPENCL EXTENSION cl_intel_subgroup_2d_block_io : enable\n"
+    "#if QT == 22\n"
+    "#define QBLK 82\n"
+    "#else\n"
+    "#define QBLK 110\n"
+    "#endif\n"
+    "// two codebook bytes (bits 0-7 of g0, g1) and their sign bits -> one VNNI word (half2), times sc\n"
+    "inline uint ocu_g2(uint g0, uint g1, uint s0, uint s1, half sc)\n"
+    "{\n"
+    "    half2 v = as_half2(((g0 & 0xFFu) | ((g1 & 0xFFu) << 16)) | 0x64006400u) - (half2)(1024.0h, 1024.0h);\n"
+    "    v *= (half2)(sc, sc);\n"
+    "    return as_uint(v) ^ ((s0 << 15) | (s1 << 31));\n"
+    "}\n"
+    "// 8 values (two words of codebook bytes lo, hi) with their 8 sign bits -> 4 VNNI words at t\n"
+    "inline void ocu_g8(uint lo, uint hi, uint sg, half sc, uint *t)\n"
+    "{\n"
+    "    t[0] = ocu_g2(lo, lo >> 8, sg & 1u, (sg >> 1) & 1u, sc);\n"
+    "    t[1] = ocu_g2(lo >> 16, lo >> 24, (sg >> 2) & 1u, (sg >> 3) & 1u, sc);\n"
+    "    t[2] = ocu_g2(hi, hi >> 8, (sg >> 4) & 1u, (sg >> 5) & 1u, sc);\n"
+    "    t[3] = ocu_g2(hi >> 16, hi >> 24, (sg >> 6) & 1u, (sg >> 7) & 1u, sc);\n"
+    "}\n"
+    "__attribute__((intel_reqd_sub_group_size(16))) __attribute__((reqd_work_group_size(16 * SGN, 1, 1)))\n"
+    "kernel void ocu_iq_moe(int N, int K, int E, int R, global const half *A, int lda, global const uchar *W,\n"
+    "                       long w_expert_bytes, global const int *idx, global float *C, int ldc, int Crows)\n"
+    "{\n"
+    "    const int e = get_group_id(1), lane = get_sub_group_local_id(), sg = get_sub_group_id();\n"
+    "    const int n = (get_group_id(0) * SGN + sg) * 16 + lane;\n"
+    "    const int rb = idx[e], re = idx[e + 1], z = get_group_id(2), Z = get_num_groups(2);\n"
+    "    if (rb + 32 * z >= re) return;\n"
+    "    global const int *dst_row = idx + E + 1;\n"
+    "    global const uint *grid = (global const uint *)(idx + E + 1 + R);\n"
+    "    const int nb = K / 256;\n"
+    "    global const uchar *Wn = W + (long)e * w_expert_bytes + (long)min(n, N - 1) * nb * QBLK;\n"
+    "    for (int m0 = rb + 32 * z; m0 < re; m0 += 32 * Z) {\n"
+    "        const int r1 = min(re, m0 + 32);\n"
+    "        const int tiles = min(4, (r1 - m0 + 7) / 8);\n"
+    "        float8 acc0 = 0, acc1 = 0, acc2 = 0, acc3 = 0;\n"
+    "        for (int b = 0; b < nb; ++b) {\n"
+    "            global const uchar *blk = Wn + b * QBLK;\n"
+    "            const float d = vload_half(0, (global const half *)blk);\n"
+    "            for (int st = 0; st < 16; ++st) {       // 16 k: half of a 32-value sub-block, two groups of 8\n"
+    "                const int ib32 = st >> 1, l0 = 2 * (st & 1);\n"
+    "                uint t[8];\n"
+    "#if QT == 22\n"
+    "                // IQ2_S: qs[32] index low bits, signs[32], qh[8] index high bits, scales[8] (two 4-bit per sub-block)\n"
+    "                const uint scb = blk[74 + ib32];\n"
+    "                const half sc = (half)(d * (0.5f + (float)((st & 1) ? scb >> 4 : scb & 15u)) * 0.25f);\n"
+    "                const uint qh = blk[66 + ib32];\n"
+    "                for (int g = 0; g < 2; ++g) {\n"
+    "                    const int l = l0 + g;\n"
+    "                    const uint gi = blk[2 + 4 * ib32 + l] | ((qh << (8 - 2 * l)) & 0x300u);\n"
+    "                    ocu_g8(grid[2 * gi], grid[2 * gi + 1], blk[2 + 32 + 4 * ib32 + l], sc, t + 4 * g);\n"
+    "                }\n"
+    "#else\n"
+    "                // IQ3_S: qs[64], qh[8], signs[32], scales[4] (two 4-bit per pair of sub-blocks)\n"
+    "                const uint scb = blk[106 + ib32 / 2];\n"
+    "                const half sc = (half)(d * (float)(1 + 2 * (int)((ib32 & 1) ? scb >> 4 : scb & 15u)));\n"
+    "                const uint qh = blk[66 + ib32];\n"
+    "                for (int g = 0; g < 2; ++g) {\n"
+    "                    const int l = l0 + g;\n"
+    "                    const uint i1 = blk[2 + 8 * ib32 + 2 * l] | ((qh << (8 - 2 * l)) & 256u);\n"
+    "                    const uint i2 = blk[2 + 8 * ib32 + 2 * l + 1] | ((qh << (7 - 2 * l)) & 256u);\n"
+    "                    ocu_g8(grid[i1], grid[i2], blk[74 + 4 * ib32 + l], sc, t + 4 * g);\n"
+    "                }\n"
+    "#endif\n"
+    "                const int8 bv = as_int8((uint8)(t[0], t[1], t[2], t[3], t[4], t[5], t[6], t[7]));\n"
+    "                const int k0 = b * 256 + 16 * st;\n"
+    "                ushort8 a[4];\n"
+    "                intel_sub_group_2d_block_read_16b_32r16x1c((global void *)A, K * 2, R, lda * 2, (int2)(k0, m0), (private ushort *)a);\n"
+    "                acc0 = intel_sub_group_f16_f16_matrix_mad_k16(as_short8(a[0]), bv, acc0);\n"
+    "                if (tiles > 1) acc1 = intel_sub_group_f16_f16_matrix_mad_k16(as_short8(a[1]), bv, acc1);\n"
+    "                if (tiles > 2) acc2 = intel_sub_group_f16_f16_matrix_mad_k16(as_short8(a[2]), bv, acc2);\n"
+    "                if (tiles > 3) acc3 = intel_sub_group_f16_f16_matrix_mad_k16(as_short8(a[3]), bv, acc3);\n"
+    "            }\n"
+    "        }\n"
+    "        const float8 accs[4] = {acc0, acc1, acc2, acc3};\n"
+    "        for (int t2 = 0; t2 < tiles; ++t2) {\n"
+    "            const float v[8] = {accs[t2].s0, accs[t2].s1, accs[t2].s2, accs[t2].s3, accs[t2].s4, accs[t2].s5, accs[t2].s6, accs[t2].s7};\n"
+    "            for (int r = 0; r < 8; ++r) {\n"
+    "                const int row = m0 + 8 * t2 + r;\n"
+    "                if (row < r1 && n < N) { const int dr = dst_row[row]; if (dr >= 0 && dr < Crows) C[(long)dr * ldc + n] = v[r]; }\n"
+    "            }\n"
+    "        }\n"
+    "    }\n"
+    "}\n"
+;
+#if defined(__GNUC__)
+#pragma GCC diagnostic pop
+#endif
+
 typedef struct ocu_op_plan {
     ocu_device *dev;
     cl_kernel   k;
@@ -2927,7 +3027,7 @@ typedef struct ocu_op_plan {
 } ocl_gemm_plan;
 
 static pthread_mutex_t ops_lock = PTHREAD_MUTEX_INITIALIZER;
-typedef struct { ocu_device *dev; cl_kernel k[4]; cl_kernel kp[4]; cl_kernel kt[4][4][4][2]; cl_kernel reduce; int state; int xmx; cl_kernel hk[2][3][4][2]; cl_kernel hk4[2][3][4][2]; cl_kernel nf4; int blk; cl_kernel q4kmoe[2]; } ocl_ops_dev; /* state: 0 new, 1 ok, -1 no */
+typedef struct { ocu_device *dev; cl_kernel k[4]; cl_kernel kp[4]; cl_kernel kt[4][4][4][2]; cl_kernel reduce; int state; int xmx; cl_kernel hk[2][3][4][2]; cl_kernel hk4[2][3][4][2]; cl_kernel nf4; int blk; cl_kernel q4kmoe[2]; cl_kernel iqmoe[2]; } ocl_ops_dev; /* state: 0 new, 1 ok, -1 no */
 static ocl_ops_dev ops_devs[16];
 
 static int ops_enabled(ocu_device *d)
@@ -3210,7 +3310,8 @@ static cl_kernel nf4_kernel(ocu_device *d, ocl_ops_dev *o)
 static int qg_desc(const ocu_op_desc *d)
 {
     return d != NULL && d->op == OCU_OP_QMATMUL && d->num_tensors == 4 &&
-           (d->tensors[1].dtype == OCU_DT_Q4_K || d->tensors[1].dtype == OCU_DT_Q5_K);
+           (d->tensors[1].dtype == OCU_DT_Q4_K || d->tensors[1].dtype == OCU_DT_Q5_K || d->tensors[1].dtype == OCU_DT_IQ2_S ||
+            d->tensors[1].dtype == OCU_DT_IQ3_S);
 }
 static ocu_status qg_shape(const ocu_op_desc *d, ocl_gemm_plan *p)
 {
@@ -3220,14 +3321,15 @@ static ocu_status qg_shape(const ocu_op_desc *d, ocl_gemm_plan *p)
     if (a->rank != 2 || w->rank != 3 || x->rank != 1 || c->rank != 2) return OCU_ERR_NOT_SUPPORTED;
     const long R = a->shape[0], K = a->shape[1], E = w->shape[0], N = w->shape[1];
     if (R <= 0 || N <= 0 || E <= 0 || K < 256 || K % 256 != 0 || w->shape[2] != K || c->shape[1] != N ||
-        x->shape[0] != E + 1 + R || R > 0x7fffffffL / 2 || K > 0x7fffffL)
+        x->shape[0] != E + 1 + R + (w->dtype == OCU_DT_IQ2_S ? 2048 : w->dtype == OCU_DT_IQ3_S ? 512 : 0) ||
+        R > 0x7fffffffL / 2 || K > 0x7fffffL)
         return OCU_ERR_NOT_SUPPORTED;
     if (a->stride[1] != 1 || a->stride[0] < K || a->stride[0] % 8 != 0 || w->stride[2] != 1 || w->stride[1] != K / 256 ||
         w->stride[0] < N * (K / 256) || c->stride[1] != 1 || c->stride[0] < N || c->stride[0] > 0x7fffffffL ||
         a->stride[0] > 0x7fffffffL / 2)
         return OCU_ERR_NOT_SUPPORTED;
     memset(p, 0, sizeof *p);
-    p->qg = w->dtype == OCU_DT_Q5_K ? 5 : 4;
+    p->qg = w->dtype == OCU_DT_Q5_K ? 5 : w->dtype == OCU_DT_IQ2_S ? 22 : w->dtype == OCU_DT_IQ3_S ? 21 : 4;
     p->E = (int)E; p->R = (int)R; p->N = (int)N; p->K = (int)K; p->batch = 1;
     p->lda = a->stride[0]; p->ldc = c->stride[0];
     p->wstride = (long)w->stride[0] * (long)ocu_dtype_size(w->dtype);
@@ -3237,19 +3339,21 @@ static ocu_status qg_shape(const ocu_op_desc *d, ocl_gemm_plan *p)
 }
 static cl_kernel q4kmoe_kernel(ocu_device *d, ocl_ops_dev *o, int qt)
 {
-    if (o->q4kmoe[qt == 5] != NULL) return o->q4kmoe[qt == 5];
+    const int iq = qt == 21 || qt == 22;
+    cl_kernel *slot = iq ? &o->iqmoe[qt == 22] : &o->q4kmoe[qt == 5];
+    if (*slot != NULL) return *slot;
     const ocl_api *a = ocl_load();
     cl_int err = CL_SUCCESS;
-    const char *src = k_q4kmoe_src;
+    const char *src = iq ? k_iqmoe_src : k_q4kmoe_src;
     cl_program prog = a->CreateProgramWithSource(d->ctx, 1, &src, NULL, &err);
     if (prog == NULL) return NULL;
     char opts[96];
     snprintf(opts, sizeof opts, "-cl-std=CL3.0 -DSGN=%d -DQT=%d", OCU_Q4KMOE_SGN, qt);
     err = a->BuildProgram(prog, 1, &d->entry->device, opts, NULL, NULL);
-    cl_kernel k = err == CL_SUCCESS ? a->CreateKernel(prog, "ocu_q4k_moe", &err) : NULL;
+    cl_kernel k = err == CL_SUCCESS ? a->CreateKernel(prog, iq ? "ocu_iq_moe" : "ocu_q4k_moe", &err) : NULL;
     if (k == NULL && verbose()) fprintf(stderr, "ocu opencl: the grouped Q4_K GEMM does not build here (%d)\n", (int)err);
     a->ReleaseProgram(prog);
-    o->q4kmoe[qt == 5] = k;
+    *slot = k;
     return k;
 }
 
@@ -3313,7 +3417,8 @@ static ocu_status ops_plan(ocu_device *dev, const ocu_op_desc *d, ocu_op_plan **
         *pl = p;
         pl->dev = dev;
         pl->k = k;
-        snprintf(pl->name, sizeof pl->name, "ocu_q%dk_moe(xmx) E%d R%d N%d K%d", pl->qg, pl->E, pl->R, pl->N, pl->K);
+        snprintf(pl->name, sizeof pl->name, pl->qg > 5 ? "ocu_iq%d_moe(xmx) E%d R%d N%d K%d" : "ocu_q%dk_moe(xmx) E%d R%d N%d K%d",
+                 pl->qg > 5 ? (pl->qg == 22 ? 2 : 3) : pl->qg, pl->E, pl->R, pl->N, pl->K);
         *out = pl;
         return OCU_OK;
     }
@@ -3483,12 +3588,16 @@ static ocu_status ops_execute(ocu_op_plan *pl, ocu_queue *q, const ocu_tensor *t
         ocu_device *d = pl->dev;
         if (q != NULL && q->dev != d) return OCU_ERR_INVALID_HANDLE;
         /* every byte the kernel can touch is in this backend's allocations */
-        if (!table_has(d, t[0].data, (size_t)pl->R * pl->lda * 2) || !table_has(d, t[2].data, (size_t)(pl->E + 1 + pl->R) * 4) ||
-            !table_has(d, t[1].data, (size_t)(pl->E - 1) * pl->wstride + (size_t)pl->N * (pl->K / 256) * (pl->qg == 5 ? 176 : 144)) ||
+        const size_t bsz = pl->qg == 5 ? 176 : pl->qg == 22 ? 82 : pl->qg == 21 ? 110 : 144;
+        const size_t grid_words = pl->qg == 22 ? 2048 : pl->qg == 21 ? 512 : 0;
+        if (!table_has(d, t[0].data, (size_t)pl->R * pl->lda * 2) || !table_has(d, t[2].data, (size_t)(pl->E + 1 + pl->R + grid_words) * 4) ||
+            !table_has(d, t[1].data, (size_t)(pl->E - 1) * pl->wstride + (size_t)pl->N * (pl->K / 256) * bsz) ||
             !table_has(d, t[3].data, ((size_t)(pl->M - 1) * pl->ldc + pl->N) * 4))
             return OCU_ERR_NOT_SUPPORTED;
         /* 2D block reads of A: 64-byte aligned base, row pitch a multiple of 16 bytes */
-        if (((uintptr_t)t[0].data & 63) != 0 || (pl->lda * 2) % 16 != 0 || ((uintptr_t)t[1].data & 15) != 0 || pl->wstride % 16 != 0)
+        /* K-quant weights by 16-byte loads (IQ types: byte loads, any alignment) */
+        if (((uintptr_t)t[0].data & 63) != 0 || (pl->lda * 2) % 16 != 0 ||
+            (pl->qg <= 5 && (((uintptr_t)t[1].data & 15) != 0 || pl->wstride % 16 != 0)))
             return OCU_ERR_NOT_SUPPORTED;
         ocu_queue *queue = q != NULL ? q : d->sync_q;
         const ocl_api *a = ocl_load();
