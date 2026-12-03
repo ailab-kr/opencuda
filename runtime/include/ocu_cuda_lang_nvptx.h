@@ -157,6 +157,15 @@ OCU_D int __syncthreads_and(int p) { return __nvvm_bar0_and(p); }
 OCU_D int __syncthreads_or(int p) { return __nvvm_bar0_or(p); }
 OCU_D void __threadfence() { __nvvm_membar_gl(); }
 [[noreturn]] OCU_D void __trap() { __builtin_trap(); }
+/* clock64(): the SM's cycle counter (%clock64); the host pass only needs the declaration */
+OCU_D long long clock64()
+{
+#if defined(__NVPTX__)
+    return (long long)__nvvm_read_ptx_sreg_clock64();
+#else
+    return 0;
+#endif
+}
 OCU_D void __threadfence_block() { __nvvm_membar_cta(); }
 OCU_D void __threadfence_system() { __nvvm_membar_sys(); }
 

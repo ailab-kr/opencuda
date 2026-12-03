@@ -241,6 +241,21 @@ OCU_D void __threadfence_system()
 }
 [[noreturn]] OCU_D void __trap() { __builtin_trap(); }
 
+/* clock64(): the device's cycle counter, by SPIR-V OpReadClockKHR (SPV_KHR_shader_clock, sub-group scope;
+   cu2spv enables the extension). On the Arc Pro B70 it counts core clock cycles (about 2.6 GHz busy). clock()
+   is not declared here: the host's clock() from <time.h> has the same signature. */
+#if defined(OCU_SPV_DEVICE)
+__device__ unsigned long __spirv_ReadClockKHR(int scope);
+#endif
+OCU_D long long clock64()
+{
+#if defined(OCU_SPV_DEVICE)
+    return (long long)__spirv_ReadClockKHR(3);
+#else
+    return 0;
+#endif
+}
+
 /* ---- device library pieces the programs call ------------------------------------ */
 
 /* Declared so that host code parses; a device call has no definition and
