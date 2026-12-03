@@ -480,7 +480,7 @@ static ocu_status rb_op_support(ocu_device *dev, ocu_op op, ocu_dtype dtype, ocu
     case OCU_OP_GEMM: case OCU_OP_ADD: case OCU_OP_MUL: case OCU_OP_RMS_NORM: case OCU_OP_SOFTMAX:
         break;
     case OCU_OP_ROPE:    return OCU_ERR_NOT_IMPLEMENTED;
-    case OCU_OP_QMATMUL: return OCU_ERR_NOT_SUPPORTED;
+    case OCU_OP_QMATMUL: case OCU_OP_ATTENTION: return OCU_ERR_NOT_SUPPORTED;
     default:             return OCU_ERR_INVALID_VALUE;
     }
     if (!dtype_allowed(dtype)) return OCU_ERR_NOT_SUPPORTED;

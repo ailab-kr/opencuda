@@ -713,7 +713,7 @@ bool op_matrix(ocu_tensor_desc &d, ocu_dtype dt, int batch, long long bstride, b
 struct op_submission {
     const ocu_op_table *t;
     ocu_op_plan *plan;
-    ocu_tensor ts[4];
+    ocu_tensor ts[OCU_OPS_MAX_TENSORS];
     uint32_t n = 3;
 };
 
@@ -2565,4 +2565,55 @@ extern "C" cublasStatus_t ocublasGemmQ8(cublasHandle_t h, int M, int N, int K, c
                                         long long ldw, float *C, int ldc)
 {
     return ocublasGemmQuant(h, OCUBLAS_QUANT_Q8_0, M, N, K, A, lda, W, ldw, C, ldc);
+}
+
+/* ---- OpenGPU extension: attention forward (FlashAttention) with f16 Q, K, V ---- */
+extern "C" cublasStatus_t ocublasAttentionF16(cublasHandle_t h, int H, int Hkv, int nq, int nkv, int D,
+                                              const void *Q, long long q_head_stride, long long q_row_stride,
+                                              const void *K, long long k_head_stride, long long k_row_stride,
+                                              const void *V, long long v_head_stride, long long v_row_stride,
+                                              const void *mask, long long mask_row_stride, float scale, float *O,
+                                              long long o_row_stride, long long o_head_stride)
+{
+    if (h == nullptr) return CUBLAS_STATUS_NOT_INITIALIZED;
+    if (H <= 0 || Hkv <= 0 || nq <= 0 || nkv <= 0 || D <= 0 || H % Hkv != 0 || Q == nullptr || K == nullptr ||
+        V == nullptr || O == nullptr)
+        return CUBLAS_STATUS_INVALID_VALUE;
+    const ocu_backend *b = ocu_rt_backend();
+    const ocu_op_table *t = b != nullptr ? ocu_ops_of(b) : nullptr;
+    ocu_device *dev = ocu_rt_device();
+    if (t == nullptr || dev == nullptr) return CUBLAS_STATUS_NOT_SUPPORTED;
+    ocu_op_desc d;
+    memset(&d, 0, sizeof d);
+    d.struct_size = sizeof d;
+    d.op = OCU_OP_ATTENTION;
+    d.num_tensors = mask != nullptr ? 5 : 4;
+    d.p.attention.scale = scale;
+    ocu_tensor_desc &q = d.tensors[0], &k = d.tensors[1], &v = d.tensors[2], &o = d.tensors[d.num_tensors - 1];
+    q.dtype = OCU_DT_F16; q.rank = 3; q.shape[0] = H; q.shape[1] = nq; q.shape[2] = D;
+    q.stride[0] = q_head_stride; q.stride[1] = q_row_stride; q.stride[2] = 1;
+    k.dtype = OCU_DT_F16; k.rank = 3; k.shape[0] = Hkv; k.shape[1] = nkv; k.shape[2] = D;
+    k.stride[0] = k_head_stride; k.stride[1] = k_row_stride; k.stride[2] = 1;
+    v = k; v.stride[0] = v_head_stride; v.stride[1] = v_row_stride;
+    if (mask != nullptr) {
+        ocu_tensor_desc &m = d.tensors[3];
+        m.dtype = OCU_DT_F16; m.rank = 2; m.shape[0] = nq; m.shape[1] = nkv; m.stride[0] = mask_row_stride; m.stride[1] = 1;
+    }
+    o.dtype = OCU_DT_F32; o.rank = 3; o.shape[0] = nq; o.shape[1] = H; o.shape[2] = D;
+    o.stride[0] = o_row_stride; o.stride[1] = o_head_stride; o.stride[2] = 1;
+    std::lock_guard<std::mutex> guard(h->plans_lock);
+    op_submission s;
+    s.t = t;
+    s.n = d.num_tensors;
+    s.plan = op_plan_for(h, t, dev, d);
+    if (s.plan == nullptr) return CUBLAS_STATUS_NOT_SUPPORTED;
+    s.ts[0].data = const_cast<void *>(Q); s.ts[0].desc = q;
+    s.ts[1].data = const_cast<void *>(K); s.ts[1].desc = k;
+    s.ts[2].data = const_cast<void *>(V); s.ts[2].desc = v;
+    if (mask != nullptr) { s.ts[3].data = const_cast<void *>(mask); s.ts[3].desc = d.tensors[3]; }
+    s.ts[s.n - 1].data = O; s.ts[s.n - 1].desc = o;
+    ocu_status st = OCU_ERR_NOT_SUPPORTED;
+    cudaError_t e = ocu_rt_submit(h->stream, op_execute, &s, &st);
+    if (e != cudaSuccess) return from_cuda(e);
+    return st == OCU_OK ? CUBLAS_STATUS_SUCCESS : CUBLAS_STATUS_NOT_SUPPORTED;
 }

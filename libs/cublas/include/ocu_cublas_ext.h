@@ -72,6 +72,21 @@ typedef enum {
 #define OCU_CUBLAS_HAVE_QUANT_GEMM 1
 cublasStatus_t ocublasGemmQuant(cublasHandle_t handle, ocublasQuantType type, int M, int N, int K, const void *A, int lda,
                                 const void *W, long long ldw, float *C, int ldc);
+/*
+ * Attention forward (FlashAttention), row-major, f16 inputs, f32 output:
+ *   O[q, h, :] = softmax(scale * Q[h, q, :] . K[hk, :, :]^T + mask[q, :]) . V[hk, :, :],  hk = h / (H / Hkv).
+ * Q [H, nq, D], K and V [Hkv, nkv, D] with the given head and row strides (elements; rows dense in D), mask f16
+ * [nq, nkv] (row stride mask_row_stride; -inf hides a key) or NULL, O f32 with row (query) and head strides.
+ * Q, K, V 64-byte aligned, head strides keep that, row strides a multiple of 8. D a multiple of 16, 32 .. 256.
+ * CUBLAS_STATUS_NOT_SUPPORTED when the device or the arguments are not supported.
+ */
+#define OCU_CUBLAS_HAVE_ATTENTION 1
+cublasStatus_t ocublasAttentionF16(cublasHandle_t handle, int H, int Hkv, int nq, int nkv, int D,
+                                   const void *Q, long long q_head_stride, long long q_row_stride,
+                                   const void *K, long long k_head_stride, long long k_row_stride,
+                                   const void *V, long long v_head_stride, long long v_row_stride,
+                                   const void *mask, long long mask_row_stride, float scale, float *O,
+                                   long long o_row_stride, long long o_head_stride);
 #ifdef __cplusplus
 }
 #endif
