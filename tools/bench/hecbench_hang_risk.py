@@ -208,7 +208,7 @@ def main() -> int:
     ap = argparse.ArgumentParser(description=__doc__.split("\n\n")[0])
     ap.add_argument("src", help="HeCBench's src folder")
     ap.add_argument("--list", action="store_true", help="every hit with file and line")
-    ap.add_argument("--results", help="a results CSV (bench,tool,status,...): show OpenCuda's status next to each")
+    ap.add_argument("--results", help="a results CSV (bench,tool,status,...): show OpenGPU's status next to each")
     a = ap.parse_args()
     status = {}
     if a.results:
@@ -217,7 +217,7 @@ def main() -> int:
     progs = sorted(p for p in Path(a.src).iterdir() if p.is_dir() and p.name.endswith("-cuda"))
     flagged = {p.name: h for p in progs if (h := scan_program(p))}
     print(f"{len(flagged)} of {len(progs)} programs have a loop that can wait for another thread\n")
-    print("| program | " + " | ".join(ORDER) + (" | OpenCuda 11/28 |" if status else " |"))
+    print("| program | " + " | ".join(ORDER) + (" | OpenGPU 11/28 |" if status else " |"))
     print("|---|" + "---|" * len(ORDER) + ("---|" if status else ""))
     for name, hits in sorted(flagged.items()):
         cells = [str(len(hits[k])) if hits.get(k) else "" for k in ORDER]

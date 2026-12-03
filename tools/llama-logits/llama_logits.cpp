@@ -2,7 +2,7 @@
 //
 // Feeds one fixed token sequence through a model and writes the raw float32
 // logits of every position, so two builds (for example the stock CPU backend
-// and the CUDA backend built through OpenCuda) can be compared position by
+// and the CUDA backend built through OpenGPU) can be compared position by
 // position without greedy decoding amplifying the first small difference.
 //
 // Build: compile this file against a llama.cpp build tree and link it with the

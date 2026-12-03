@@ -31,7 +31,7 @@
 #if defined(__HIP_DEVICE_COMPILE__)
 #define OCU_AMD_DEVICE 1
 #if defined(__AMDGCN_WAVEFRONT_SIZE__) && __AMDGCN_WAVEFRONT_SIZE__ != 32
-#error "OpenCuda's AMD path needs wave32 (CUDA's warp is 32 threads); do not build with -mwavefrontsize64"
+#error "OpenGPU's AMD path needs wave32 (CUDA's warp is 32 threads); do not build with -mwavefrontsize64"
 #endif
 /* CUDA programs select device code with __CUDA_ARCH__. The AMD device pass
    reports the CUDA feature level it implements (OCU_AMD_CUDA_ARCH, default

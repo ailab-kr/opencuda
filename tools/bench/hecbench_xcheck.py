@@ -4,7 +4,7 @@ apart from timings.
 
 A HeCBench program that prints neither PASS nor FAIL ("ran") still prints
 results: checksums, sums, errors, sample values. Running it once through
-OpenCuda's CPU path and once on a GPU and comparing those numbers tells
+OpenGPU's CPU path and once on a GPU and comparing those numbers tells
 whether the GPU run computed the same thing, without knowing what the
 program computes.
 

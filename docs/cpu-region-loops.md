@@ -320,4 +320,4 @@ Every item in both forms (`OCU_CPU_FORM=fiber` and `=loop`) × fixed order and s
 13. Generated kernels: a random generator of race-free kernels without synchronisation points (uniform and per-thread `if`s, loops, early returns, local arrays, helper calls), both forms identical.
 14. Applications: llama.cpp test-backend-ops with the card's filter, greedy generation and teacher-forced logits bit-identical between the forms; Rodinia programs our path builds.
 
-OpenCuda is not affiliated with or endorsed by NVIDIA. CUDA is a trademark of NVIDIA Corporation. No warranty.
+OpenGPU is not affiliated with or endorsed by NVIDIA. CUDA is a trademark of NVIDIA Corporation. No warranty.

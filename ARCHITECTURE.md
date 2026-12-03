@@ -286,7 +286,7 @@ If you had to change `runtime`, `libs`, or `conformance`, the spec has a gap. Fi
 
 | Item | State |
 |---|---|
-| Project name and code prefix | Decided: OpenCuda; identifiers keep the prefix `ocu` |
+| Project name and code prefix | Decided: OpenGPU; identifiers keep the prefix `ocu` |
 | How the headers users see are written | Decided: CUDA-compatible names, written from public documentation only |
 | Execution unit of the CPU backend | Decided: fibers, deterministic or randomised order, warps of 32 or 64 lanes; kernels without synchronisation points also as whole-block loops in the same order (section 7) |
 | Language of docs and comments | Decided: English first; Korean companions (`*.ko.md`) for the main documents |

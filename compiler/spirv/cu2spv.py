@@ -2,7 +2,7 @@
 """cu2spv: CUDA device code to SPIR-V by compilation (not translation).
 
 Clang compiles the .cu file in HIP mode for spirv64 (--offload=spirv64),
-with OpenCuda's headers (runtime/include, ocu_cuda_lang_spirv.h): the whole
+with OpenGPU's headers (runtime/include, ocu_cuda_lang_spirv.h): the whole
 C++ language works (templates, namespaces, member functions, lambdas,
 function-pointer template arguments), because Clang compiles it and SPIR-V
 has a generic address space. Then the LLVM IR is adjusted for the OpenCL
@@ -868,7 +868,7 @@ def main(argv):
         bc0, ll, ll2, bc, spv = t / "dev0.bc", t / "dev.ll", t / "dev2.ll", t / "dev.bc", t / "dev.spv"
         cmd = [clang, "-x", "hip", "--offload=spirv64", "-nogpulib", "-nogpuinc", "--offload-device-only",
                "-std=c++17", "-O2", "-S", "-emit-llvm", "-ffp-contract=fast",
-               # HIP mode does not define __CUDA__, which OpenCuda's headers test for device code
+               # HIP mode does not define __CUDA__, which OpenGPU's headers test for device code
                # nor should CUDA programs see HIP's macros: they pick their HIP code with them
                "-U__HIPCC__", "-U__HIP__",
                "-DOCU_SPIRV_PATH=1", "-D__CUDACC__", "-D__CUDA__=1", f"-DOCU_SPV_CUDA_ARCH={arch}", f"-D__CUDA_ARCH_LIST__={arch}",

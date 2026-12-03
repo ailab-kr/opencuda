@@ -31,7 +31,7 @@ SDK(docs.rbln.ai):
 - **정밀도:** FP16과 BF16 중심이다. FP32 모델은 컴파일할 때 FP16으로 바뀐다. C API의 자료형 목록에는 bf16이 없다.
 - **사용자 정의 커널:** Triton이 있지만 vLLM 서빙 안의 경로다. SIMT 스레드 모델과 공개 ISA는 없다.
 
-## 2. OpenCuda에서의 자리
+## 2. OpenGPU에서의 자리
 
 GPU식 스레드가 없는 칩이라 **연산 표 경로**(`docs/spec/op-table.md`)로만 들어온다. 지원 단계로는 B0, B3(연산 표)이고 B1·B2는 해당하지 않는다.
 

@@ -1,6 +1,6 @@
-# llama.cpp through OpenCuda: why greedy output differs from the stock CPU backend
+# llama.cpp through OpenGPU: why greedy output differs from the stock CPU backend
 
-Date: 2026-11-13 · Subject: llama.cpp `0fb8f15` (MIT), CUDA backend built unmodified through OpenCuda (`cards/apps/llama-cpp.md`), CPU path and NVIDIA path, against llama.cpp's own CPU backend (gcc, `GGML_NATIVE=ON`) · Models: Qwen2.5-0.5B-Instruct Q8_0 and Q4_K_M · Tools: `tools/llama-logits/`.
+Date: 2026-11-13 · Subject: llama.cpp `0fb8f15` (MIT), CUDA backend built unmodified through OpenGPU (`cards/apps/llama-cpp.md`), CPU path and NVIDIA path, against llama.cpp's own CPU backend (gcc, `GGML_NATIVE=ON`) · Models: Qwen2.5-0.5B-Instruct Q8_0 and Q4_K_M · Tools: `tools/llama-logits/`.
 
 ## Question
 
@@ -111,7 +111,7 @@ Greedy token agreement is not a usable metric: one near tie decides the rest of 
    - mean KL(oracle ‖ test) ≤ max(2 × the stock CPU backend's mean KL for the same model, text and shape, 1e-4);
    - p99 KL ≤ max(2 × the stock p99, 1e-3);
    - no top-1 disagreement where the oracle's top-1/top-2 margin is ≥ 0.5 logits (largest flip margin observed above: 0.27).
-4. **Same-source check (catches small operator defects that the band above would hide):** the same CUDA source built for two OpenCuda backends, batch shape: mean KL between them ≤ 1e-5 (observed 3.8e-8 – 5.6e-7).
+4. **Same-source check (catches small operator defects that the band above would hide):** the same CUDA source built for two OpenGPU backends, batch shape: mean KL between them ≤ 1e-5 (observed 3.8e-8 – 5.6e-7).
 
 Today all 35 rows above pass 3, and the 4 Q8_0 texts pass 4.
 
@@ -128,4 +128,4 @@ python3 tools/llama-logits/cmp_dump.py dumpA dumpB    # after llama_logits --dum
 
 Wall time on this PC (one run each, other jobs running): Q8_0 `paris` seq shape 90 tokens, CPU path 51 s (64 one-token calls), stock backend 1.4 s. The CPU path in seq shape is the slow part (~1.3 s per token).
 
-OpenCuda is not affiliated with or endorsed by NVIDIA. CUDA is a trademark of NVIDIA Corporation. No warranty.
+OpenGPU is not affiliated with or endorsed by NVIDIA. CUDA is a trademark of NVIDIA Corporation. No warranty.

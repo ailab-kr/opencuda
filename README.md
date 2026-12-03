@@ -1,10 +1,12 @@
 <div align="center">
 
-# OpenCuda
+# OpenGPU
 
 **Run unmodified CUDA C++ source on any chip, and measure how well it really works.**
 
 An open reference, an open conformance suite, and a thin contract that any chip can plug into.
+
+<sub>Formerly OpenCuda (renamed 2026-12-03). Tool and variable names keep their `ocu` prefix: `ocu-nvcc`, `OCU_*`.</sub>
 
 [한국어](README.ko.md) · [Interactive overview](docs/site/index.html) · [Architecture](ARCHITECTURE.md) · [Add a chip](docs/public/BACKEND_GUIDE.md) · [FAQ](docs/FAQ.md)
 
@@ -12,7 +14,7 @@ An open reference, an open conformance suite, and a thin contract that any chip 
 
 </div>
 
-> OpenCuda is an independent open-source project. In code, it uses the short prefix `ocu`.
+> OpenGPU is an independent open-source project. In code, it uses the short prefix `ocu`.
 > CUDA is a trademark of NVIDIA Corporation. This project is not affiliated with or endorsed by NVIDIA.
 > "CUDA C++" and "CUDA Runtime API" appear here only to say what the software accepts.
 > Every header and every line of the implementation was written from publicly available documentation.
@@ -122,7 +124,7 @@ questions, and many of them can be measured by the same suite.
 | Portable languages | SYCL, OpenCL, Triton | new code | yes | per language |
 | Binary-level compatibility | ZLUDA | compiled CUDA programs | yes | no |
 | Source compilers for other GPUs | chipStar and commercial compilers | unmodified CUDA source | varies | no public suite |
-| **OpenCuda** | | **unmodified CUDA source** | **yes** | **yes: the reference and the suite are the product** |
+| **OpenGPU** | | **unmodified CUDA source** | **yes** | **yes: the reference and the suite are the product** |
 
 What is different here:
 
@@ -399,8 +401,8 @@ Short answers to the questions we hear most. The full list is in [docs/FAQ.md](d
 
 | Question | Short answer |
 |---|---|
-| How is this different from HIPIFY, SYCLomatic, ZLUDA or chipStar? | They move code onto one stack. OpenCuda also publishes a reference and a conformance suite that can measure any of them, and supports NPUs through an operator table. |
-| Why CUDA C++ and not PyTorch or Triton? | Frameworks still sit on CUDA C++ engines, kernels and libraries. New chips need that layer first; OpenCuda complements framework backends. |
+| How is this different from HIPIFY, SYCLomatic, ZLUDA or chipStar? | They move code onto one stack. OpenGPU also publishes a reference and a conformance suite that can measure any of them, and supports NPUs through an operator table. |
+| Why CUDA C++ and not PyTorch or Triton? | Frameworks still sit on CUDA C++ engines, kernels and libraries. New chips need that layer first; OpenGPU complements framework backends. |
 | Will NVIDIA-tuned code be fast on other chips? | Not automatically. Correctness comes first; speed is measured against each chip's native software and published as it is. |
 | How is "correct" defined for floating point? | Documented behaviour, then high-precision math. Applications are compared with a high-precision oracle by KL divergence, within the band that the app's own official backends show. |
 | What is not supported yet? | CUDA graphs, hardware texture units (textures are sampled in software), surfaces, cuBLASLt matmul, cuDNN, cuFFT, cuRAND, cuSPARSE, NCCL, Thrust, and native MSVC builds. Each returns "not supported" rather than failing silently. |

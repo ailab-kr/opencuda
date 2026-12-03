@@ -635,7 +635,7 @@ static cl_event last_of(ocu_queue *q)
 /* ---- GPU fault guard ---------------------------------------------------------------
  *
  * On an Arc Pro B70 one page fault in a translated kernel left the GPU unable
- * to run anything (every later program, OpenCuda or not, failed to fill or
+ * to run anything (every later program, OpenGPU or not, failed to fill or
  * copy device memory) until the driver was reset; programs that went on
  * submitting after a failure, and batches that started the next program,
  * made it worse. So:

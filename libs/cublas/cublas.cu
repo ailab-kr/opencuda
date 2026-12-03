@@ -1518,7 +1518,7 @@ cublasStatus_t cublasGemmStridedBatchedEx(cublasHandle_t handle, cublasOperation
 
 } /* extern "C" */
 
-/* ---- OpenCuda extension: NF4 GEMM (ocu_cublas_ext.h) ---------------------- */
+/* ---- OpenGPU extension: NF4 GEMM (ocu_cublas_ext.h) ---------------------- */
 
 extern "C" cublasStatus_t ocublasGemmNF4(cublasHandle_t h, int M, int N, int K, const void *A, int lda,
                                          const unsigned char *W, const float *absmax, float beta, float *C, int ldc)

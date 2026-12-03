@@ -2,7 +2,7 @@
 
 **English** · [한국어](FAQ.ko.md)
 
-These are the questions developers and researchers most often ask about a project like this one. The answers state where OpenCuda is today, including what does not work yet.
+These are the questions developers and researchers most often ask about a project like this one. The answers state where OpenGPU is today, including what does not work yet.
 
 - [Positioning](#positioning)
 - [Correctness](#correctness)
@@ -17,7 +17,7 @@ These are the questions developers and researchers most often ask about a projec
 
 ### How is this different from HIP/HIPIFY, SYCLomatic, ZLUDA or chipStar?
 
-Those tools are good at one job: moving CUDA code onto one vendor's stack, or onto one portability layer. OpenCuda does two additional things:
+Those tools are good at one job: moving CUDA code onto one vendor's stack, or onto one portability layer. OpenGPU does two additional things:
 
 1. It publishes a **reference implementation** and a **conformance suite**, so any implementation can be measured, including those tools.
 2. It treats **accelerators without SIMT threads** (NPUs) as a first-class target, through an operator table, instead of only GPUs.
@@ -26,7 +26,7 @@ Other compatibility tools are not rivals to the conformance suite. They can use 
 
 ### Most AI work goes through PyTorch, JAX or Triton. Why target CUDA C++ at all?
 
-Frameworks hide the hardware from model authors. Underneath, though, a large amount of performance-critical code is still written in CUDA C++. That includes inference engines, custom kernels, scientific codes and the libraries the frameworks call. Each new chip has to support that code before it can run real software. OpenCuda works at that layer, so it complements framework backends rather than replacing them.
+Frameworks hide the hardware from model authors. Underneath, though, a large amount of performance-critical code is still written in CUDA C++. That includes inference engines, custom kernels, scientific codes and the libraries the frameworks call. Each new chip has to support that code before it can run real software. OpenGPU works at that layer, so it complements framework backends rather than replacing them.
 
 ### Why source compatibility and not binary compatibility?
 
@@ -67,7 +67,7 @@ For llama.cpp, our paths are as close to the oracle as llama.cpp's own CPU backe
 
 ### Will code tuned for NVIDIA GPUs be fast elsewhere?
 
-Not automatically. Portability of results and portability of performance are different goals. Code tuned for 32-wide warps, a specific shared-memory size or tensor-core instructions may run correctly but slowly on another chip. OpenCuda's first goal is correctness. Speed is measured and reported against each chip's native software. We publish the numbers as they are, and do not claim parity.
+Not automatically. Portability of results and portability of performance are different goals. Code tuned for 32-wide warps, a specific shared-memory size or tensor-core instructions may run correctly but slowly on another chip. OpenGPU's first goal is correctness. Speed is measured and reported against each chip's native software. We publish the numbers as they are, and do not claim parity.
 
 ### The CPU path is about 60× slower than llama.cpp's own CPU backend. What is it for?
 
@@ -131,9 +131,9 @@ Usually not:
 
 See the [README quick start](../README.md#quick-start).
 
-### Can I mix OpenCuda with NVIDIA's own toolkit in one program?
+### Can I mix OpenGPU with NVIDIA's own toolkit in one program?
 
-No. A program is built either with OpenCuda's headers and libraries or with the vendor's. Mixing the two in one binary is not supported.
+No. A program is built either with OpenGPU's headers and libraries or with the vendor's. Mixing the two in one binary is not supported.
 
 ### How do I reproduce the numbers in the README?
 
@@ -145,7 +145,7 @@ Each result names its feature card in `cards/`. The card lists the commands, the
 
 ### Is it production-ready?
 
-Not yet. OpenCuda is pre-release (0.x). Interfaces may change, and the backend ABI is versioned (`OCU_BACKEND_ABI`).
+Not yet. OpenGPU is pre-release (0.x). Interfaces may change, and the backend ABI is versioned (`OCU_BACKEND_ABI`).
 
 ### How can a chip vendor or NPU team add support?
 
@@ -160,6 +160,6 @@ Conformance is reported by level, B0 to B3.
 
 The project is meant to be run by a non-profit steward, and no chip vendor has special rights. The rules are in [GOVERNANCE](public/GOVERNANCE.md). The code is under the Apache License 2.0.
 
-### Why "OpenCuda"? Is it affiliated with NVIDIA?
+### Why "OpenGPU"? Is it affiliated with NVIDIA?
 
-No. OpenCuda is an independent project and is not affiliated with or endorsed by NVIDIA. CUDA is a trademark of NVIDIA Corporation. The name describes the kind of source the project accepts. Code identifiers use the short prefix `ocu`.
+No. OpenGPU is an independent project and is not affiliated with or endorsed by NVIDIA. CUDA is a trademark of NVIDIA Corporation. The name describes the kind of source the project accepts. Code identifiers use the short prefix `ocu`.

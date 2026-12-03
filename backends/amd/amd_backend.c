@@ -4,7 +4,7 @@
  * of backends/amd/README.md section 2.
  *
  * Device code images are amdgcn code objects (ELF) made by Clang in HIP
- * mode with OpenCuda's headers (runtime/include/ocu_cuda_lang_amdgcn.h):
+ * mode with OpenGPU's headers (runtime/include/ocu_cuda_lang_amdgcn.h):
  * tools/amdgpu/ocu_amd_cc.py, or `ocu_cc.py --target amd`. The runtime
  * loads them as they are (hipModuleLoadData). Every call selects the
  * device on the calling thread first (hipSetDevice), the HIP counterpart

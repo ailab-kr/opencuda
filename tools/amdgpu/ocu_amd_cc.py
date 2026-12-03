@@ -4,7 +4,7 @@ driver's own compiler library (amd_comgr), no Clang executable needed.
 
     ocu_amd_cc.py k.cu -o k.co [--arch gfx1103] [-I dir] [-D name[=v]] [-O3]
 
-The device pass is Clang's HIP mode with OpenCuda's headers
+The device pass is Clang's HIP mode with OpenGPU's headers
 (runtime/include/cuda_runtime.h -> ocu_cuda_lang_amdgcn.h) force-included,
 -nogpuinc -nogpulib: no AMD HIP headers and no AMD device library, the same
 rule as the NVPTX path. The output is an amdgcn code object (ELF) that the

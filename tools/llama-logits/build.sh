@@ -2,7 +2,7 @@
 # build.sh <llama.cpp source dir> <llama.cpp build dir> [out]
 # Builds llama_logits against an existing llama.cpp build tree, reusing the
 # link line of that tree's llama-simple (so the CUDA backend built through
-# OpenCuda and its runtime libraries are linked exactly as for llama-simple).
+# OpenGPU and its runtime libraries are linked exactly as for llama-simple).
 set -e
 SRC=$1; B=$2; OUT=${3:-$B/bin/llama_logits}
 HERE=$(cd "$(dirname "$0")" && pwd)
