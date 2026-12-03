@@ -577,7 +577,7 @@ static void test_descriptor_errors(void)
     d = d_add(OCU_OP_ADD, f);
     d.op = (ocu_op)0;
     EXPECT(d, OCU_ERR_INVALID_VALUE);
-    d.op = (ocu_op)8;
+    d.op = (ocu_op)OCU_OP_COUNT;
     EXPECT(d, OCU_ERR_INVALID_VALUE);
     d.op = (ocu_op)99;
     EXPECT(d, OCU_ERR_INVALID_VALUE);

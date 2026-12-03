@@ -851,6 +851,9 @@ if(TARGET ocu_cublas_cpu)
   # the dense q8 extension: likewise SKIP on the CPU path
   ocu_add_cpu_cu_executable(cublas_q8_gemm libs/cublas_q8_gemm.cu LIBRARIES ocu_cublas_cpu)
   add_test(NAME cublas_q8_gemm_cpu COMMAND cublas_q8_gemm)
+  # the attention extension: likewise SKIP on the CPU path
+  ocu_add_cpu_cu_executable(cublas_attention libs/cublas_attention.cu LIBRARIES ocu_cublas_cpu)
+  add_test(NAME cublas_attention_cpu COMMAND cublas_attention)
 endif()
 # The reference BLAS cases (conformance/oracle) through the library, for
 # the functions it offers.

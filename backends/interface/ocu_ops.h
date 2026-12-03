@@ -25,7 +25,7 @@ extern "C" {
 #define OCU_OPS_PROVIDER "ops"
 
 #define OCU_OPS_MAX_RANK    4u
-#define OCU_OPS_MAX_TENSORS 4u
+#define OCU_OPS_MAX_TENSORS 5u /* attention with a mask takes 5 */
 
 /* ---- data types (spec section 2) ---------------------------------------- */
 
@@ -125,10 +125,14 @@ typedef enum ocu_op {
                             (1024 x 8 / 512 x 4 bytes).
                             Dense quantised form (backend extension, three tensors): A f16 [M,K], W
                             OCU_DT_Q8_B32, Q4_K, Q5_K, Q6_K, IQ4_XS or IQ4_NL [N,K] (stride[0] in blocks),
-                            C F32 [M,N] (overwritten) */
+                            C F32 [M,N] (overwritten) */,
+    OCU_OP_ATTENTION = 8 /* Q, K, V, [mask,] O (backend extension): O[q,h,:] = softmax(scale Q[h,q,:] . K[hk,:,:]^T
+                            + mask[q,:]) . V[hk,:,:], hk = h / (H / Hkv). Q f16 [H,nq,D] (rows dense),
+                            K, V f16 [Hkv,nkv,D], mask f16 [nq,nkv] (-inf masks a key), O F32 [nq,H,D];
+                            p.attention.scale; max_bias and softcap 0 (others refused) */
 } ocu_op;
 
-#define OCU_OP_COUNT 8u /* op values are below this */
+#define OCU_OP_COUNT 9u /* op values are below this */
 
 /* Descriptor flags (spec 4.7). VAR_ROWS: the planned row count (M of a
  * GEMM, shape[0] of a row or element-wise output) is the largest; execute
@@ -150,6 +154,7 @@ typedef struct ocu_op_desc {
         struct { float eps; } rms_norm;
         struct { float scale; } softmax;
         struct { uint32_t mode, n_dims; float theta_base, freq_scale; } rope;
+        struct { float scale, max_bias, softcap; } attention;
         double reserved[8];
     } p;
 } ocu_op_desc;
@@ -236,6 +241,7 @@ static inline const char *ocu_op_name(ocu_op op)
     case OCU_OP_SOFTMAX:  return "softmax";
     case OCU_OP_ROPE:     return "rope";
     case OCU_OP_QMATMUL:  return "qmatmul";
+    case OCU_OP_ATTENTION: return "attention";
     }
     return "unknown";
 }

@@ -455,6 +455,7 @@ ocu_tol_class tol_of(ocu_op op)
     case OCU_OP_SOFTMAX:  return OCU_TOL_ROW;
     case OCU_OP_ROPE:     return OCU_TOL_ULP;
     case OCU_OP_QMATMUL:  break;
+    case OCU_OP_ATTENTION: break;
     }
     return (ocu_tol_class)0;
 }
