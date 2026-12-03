@@ -1,6 +1,6 @@
 # Results on an Intel Arc Pro B70
 
-**English** · [한국어](arc-pro-b70.ko.md) · day log: [2026-11-28](arc-pro-b70-log-2026-11-28.md)
+**English** · [한국어](arc-pro-b70.ko.md) · day log: [2026-11-28](arc-pro-b70-log-2026-11-28.md) · **[final report, 2026-12-03](arc-pro-b70-final.md)**
 
 What unmodified CUDA programs do on an Intel Arc Pro B70 with OpenGPU's
 SPIR-V path (`ocu-nvcc --ocu-target=spirv`), measured 2026-11-27/28. Every

@@ -1,4 +1,4 @@
-diff -ru llama-ocu-src/ggml/src/ggml-cuda/fattn.cu llama-ocu-src-b2dw/ggml/src/ggml-cuda/fattn.cu
+diff -ru llama-ocu-src/ggml/src/ggml-cuda/fattn.cu llama-ocu-src-final/ggml/src/ggml-cuda/fattn.cu
 --- ggml/src/ggml-cuda/fattn.cu	2026-11-30 15:52:06.000000000 +0000
 +++ ggml/src/ggml-cuda/fattn.cu	2026-12-03 10:39:38.141491125 +0000
 @@ -900,8 +900,58 @@
@@ -60,7 +60,7 @@ diff -ru llama-ocu-src/ggml/src/ggml-cuda/fattn.cu llama-ocu-src-b2dw/ggml/src/g
      switch (ggml_cuda_get_best_fattn_kernel(ggml_cuda_get_device(), dst)) {
          case BEST_FATTN_KERNEL_NONE:
              GGML_ABORT("fatal error");
-diff -ru llama-ocu-src/ggml/src/ggml-cuda/ggml-cuda.cu llama-ocu-src-b2dw/ggml/src/ggml-cuda/ggml-cuda.cu
+diff -ru llama-ocu-src/ggml/src/ggml-cuda/ggml-cuda.cu llama-ocu-src-final/ggml/src/ggml-cuda/ggml-cuda.cu
 --- ggml/src/ggml-cuda/ggml-cuda.cu	2026-11-30 15:52:06.000000000 +0000
 +++ ggml/src/ggml-cuda/ggml-cuda.cu	2026-12-03 11:20:42.014795612 +0000
 @@ -2126,6 +2126,49 @@
@@ -125,7 +125,7 @@ diff -ru llama-ocu-src/ggml/src/ggml-cuda/ggml-cuda.cu llama-ocu-src-b2dw/ggml/s
      switch (compute_type) {
          case GGML_TYPE_F32:
              ggml_cuda_mul_mat_cublas_impl<GGML_TYPE_F32>(ctx, src0, src1, dst);
-diff -ru llama-ocu-src/ggml/src/ggml-cuda/mmq.cu llama-ocu-src-b2dw/ggml/src/ggml-cuda/mmq.cu
+diff -ru llama-ocu-src/ggml/src/ggml-cuda/mmq.cu llama-ocu-src-final/ggml/src/ggml-cuda/mmq.cu
 --- ggml/src/ggml-cuda/mmq.cu	2026-11-30 15:52:06.000000000 +0000
 +++ ggml/src/ggml-cuda/mmq.cu	2026-12-03 09:12:05.769676080 +0000
 @@ -161,6 +161,94 @@
@@ -275,9 +275,9 @@ diff -ru llama-ocu-src/ggml/src/ggml-cuda/mmq.cu llama-ocu-src-b2dw/ggml/src/ggm
      // gate/up activations are broadcast across experts (ne11 == 1): quantize each token once and
      // scatter to its slots. ids_src1 then holds the inverse map (token slot -> compact row).
      const bool dedup_bcast = ne11 == 1 && n_expert_used > 1;
-diff -ru llama-ocu-src/ggml/src/ggml-cuda/mmvq.cu llama-ocu-src-b2dw/ggml/src/ggml-cuda/mmvq.cu
+diff -ru llama-ocu-src/ggml/src/ggml-cuda/mmvq.cu llama-ocu-src-final/ggml/src/ggml-cuda/mmvq.cu
 --- ggml/src/ggml-cuda/mmvq.cu	2026-11-30 15:52:06.000000000 +0000
-+++ ggml/src/ggml-cuda/mmvq.cu	2026-12-02 21:00:32.297892696 +0000
++++ ggml/src/ggml-cuda/mmvq.cu	2026-12-03 12:50:56.272577980 +0000
 @@ -98,11 +98,14 @@
      MMVQ_PARAMETERS_RDNA3_0,
      MMVQ_PARAMETERS_RDNA4,
@@ -306,7 +306,7 @@ diff -ru llama-ocu-src/ggml/src/ggml-cuda/mmvq.cu llama-ocu-src-b2dw/ggml/src/gg
      if (GGML_CUDA_CC_IS_RDNA4(cc)) {
          return MMVQ_PARAMETERS_RDNA4;
      }
-@@ -623,6 +630,12 @@
+@@ -623,6 +630,14 @@
      if (table_id == MMVQ_PARAMETERS_ORIN) {
          return calc_nwarps(type, ncols_dst, MMVQ_PARAMETERS_GENERIC);
      }
@@ -314,26 +314,28 @@ diff -ru llama-ocu-src/ggml/src/ggml-cuda/mmvq.cu llama-ocu-src-b2dw/ggml/src/gg
 +        // Arc Pro B70 (Xe2), 32-wide sub-groups: two warps for one column, one for more; fewer
 +        // cross-warp reductions through shared memory (Qwen3.6-35B-A3B IQ3_S tg128 80.4 -> 99.6 t/s).
 +        GGML_UNUSED(type);
-+        return ncols_dst == 1 ? 2 : 1;
++        // exp 30: one warp of one row per block for one column (27B tg 23.5 -> 24.5, Llama-3.2-1B 408 -> 410.5;
++        // Qwen3.6 IQ3_S 109.1 -> 108.1)
++        return ncols_dst == 1 ? 1 : 1;
 +    }
      return 1;
  }
  
-@@ -641,6 +654,13 @@
+@@ -641,6 +656,13 @@
  }
  
  static constexpr __host__ __device__ int calc_rows_per_block(ggml_type type, int ncols_dst, int table_id, bool small_k = false, int nwarps = 1) {
 +    if (table_id == MMVQ_PARAMETERS_INTEL_OCU) {
 +        GGML_UNUSED(type);
 +        if (ncols_dst == 1) {
-+            return small_k ? nwarps : 2;
++            return small_k ? nwarps : 1;
 +        }
 +        return ncols_dst <= 8 ? 2 : 1;
 +    }
      if (table_id == MMVQ_PARAMETERS_GENERIC || table_id == MMVQ_PARAMETERS_GCN || table_id == MMVQ_PARAMETERS_TURING || table_id == MMVQ_PARAMETERS_GB10 || table_id == MMVQ_PARAMETERS_RDNA1) {
          switch (ncols_dst) {
              case 1:
-diff -ru llama-ocu-src/ggml/src/ggml-cuda/sleep.cu llama-ocu-src-b2dw/ggml/src/ggml-cuda/sleep.cu
+diff -ru llama-ocu-src/ggml/src/ggml-cuda/sleep.cu llama-ocu-src-final/ggml/src/ggml-cuda/sleep.cu
 --- ggml/src/ggml-cuda/sleep.cu	2026-11-30 15:52:06.000000000 +0000
 +++ ggml/src/ggml-cuda/sleep.cu	2026-12-03 08:50:13.507806270 +0000
 @@ -4,9 +4,15 @@
@@ -352,7 +354,7 @@ diff -ru llama-ocu-src/ggml/src/ggml-cuda/sleep.cu llama-ocu-src-b2dw/ggml/src/g
  }
  
  // a single thread is enough, the next kernel on the same stream cannot start before this one retires
-diff -ru llama-ocu-src/ggml/src/ggml-cuda/vecdotq.cuh llama-ocu-src-b2dw/ggml/src/ggml-cuda/vecdotq.cuh
+diff -ru llama-ocu-src/ggml/src/ggml-cuda/vecdotq.cuh llama-ocu-src-final/ggml/src/ggml-cuda/vecdotq.cuh
 --- ggml/src/ggml-cuda/vecdotq.cuh	2026-11-30 15:52:06.000000000 +0000
 +++ ggml/src/ggml-cuda/vecdotq.cuh	2026-12-03 11:42:25.015428853 +0000
 @@ -2,6 +2,17 @@

@@ -360,3 +360,11 @@ mat-vec 189.6 -> 171.4 us; tg128: Qwen3.6 UD-Q4_K_XL 101.5 -> **105.8** (SYCL 10
 The same for every 2-byte aligned format (`mk_b2dw_llama.py`): `get_int_b2` as one 4-byte aligned load, or two and a
 shift when the word sits at 2 mod 4. Q6_K 17408 x 5120 mat-vec 157 -> 145 us; tg128 Qwen3.6 UD-IQ3_S 106.6 -> **109.1**
 (SYCL 97.3), Llama-3.2-1B 394.8 -> **408.1** (SYCL 435.9), Qwen3.8-27B 23.3 -> 23.5. MUL_MAT 2815/2815, MUL_MAT_ID 1097/1097.
+
+## Exp 30 (same day): the mat-vec launch shape again
+
+With everything above in place, warps per block (NW) x rows per block (RPB) for one column (`exp30_mv.sh`; tg64 t/s,
+Qwen3.8-27B / Llama-3.2-1B / Qwen3.6 UD-IQ3_S): 2x2 (the shape since exp 10) 23.5 / 408 / 109.1; 1x2 22.3 / 400.5 / 108.5;
+4x2 22.4 / 377.8 / 95.1; 2x1 24.0 / 394.0 / 105.8; 2x4 21.6 / 386.3 / 101.6; 4x4 21.8 / 386.7 / 91.6; **1x1 24.5 / 410.5 /
+108.1**. `llama-opengpu-intel.patch` now has 1x1 (27B at SYCL's 24.6). This was the last experiment on the B70; the
+summary is [arc-pro-b70-final.md](../../arc-pro-b70-final.md).
