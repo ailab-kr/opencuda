@@ -340,3 +340,9 @@ Head size 256 (`DSPLIT`): two work-groups share the head dimension of O for the 
 S, so a thread holds half of O): 512 x 4096 keys, 16 heads 2311 -> 1762 us, 24 heads 4405 -> 2714 us (D 128 is
 faster unsplit). With FA on: Qwen3.8-27B pp512 / pp4096 **930 / 900** t/s (SYCL 778 / 780), Qwen3.6 UD-Q4_K_XL
 3275 / 3104 (SYCL 3236 / 3224), Gemma-3-1B 12065 / 12462 (SYCL 15363 / 16619).
+
+## Exp 27 (same day): q4_0, q4_1, q5_0, q5_1 inside the GEMM
+
+Gemma-3-1B's gate / up projections are q5_0, which llama.cpp dequantised to f16 before each batch GEMM. The
+quantised GEMM now has loaders for the four legacy 32-value formats (`qx_kernel.cl`, `mk_q8_llama.py`). Gemma-3-1B
+with FA on: pp512 / pp4096 12065 / 12462 -> **14831 / 15329** t/s (SYCL 15363 / 16619); MUL_MAT 2815/2815.

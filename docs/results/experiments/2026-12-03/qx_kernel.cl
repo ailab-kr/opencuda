@@ -1,6 +1,6 @@
-// Dense C[M, N] (f32) = A[M, K] (f16) * dequant(W)[N, K]^T, W rows of GGML quantised blocks, QT selecting the format:
+/ Dense C[M, N] (f32) = A[M, K] (f16) * dequant(W)[N, K]^T, W rows of GGML quantised blocks, QT selecting the format:
 // 8 q8_0 (34 B / 32), 4 Q4_K (144 B / 256), 5 Q5_K (176 B / 256), 6 Q6_K (210 B / 256), 44 IQ4_XS (136 B / 256),
-// 40 IQ4_NL (18 B / 32). Swapped like ocu_hgemm4s (the weights are DPAS's A operand): a work-group is 64 weight rows
+// 40 IQ4_NL (18 B / 32), 30 q4_0 (18 B / 32), 31 q4_1 (20 B), 50 q5_0 (22 B), 51 q5_1 (24 B). Swapped like ocu_hgemm4s (the weights are DPAS's A operand): a work-group is 64 weight rows
 // x 512 rows of A. Per k-stage of 64 the work-group dequantises its 64 x 64 weights once into local memory (double
 // buffered): work-item tid takes 16 consecutive k (group tid / 64) of weight row tid % 64. Each of the 16 sub-groups
 // multiplies them with 32 rows of A read by 2D transposed block reads. Split-K: group z covers k in [z kc, (z+1) kc)
@@ -17,8 +17,17 @@
 #if QT == 8
 #define BS 34
 #define BV 32
-#elif QT == 40
+#elif QT == 40 || QT == 30
 #define BS 18
+#define BV 32
+#elif QT == 31
+#define BS 20
+#define BV 32
+#elif QT == 50
+#define BS 22
+#define BV 32
+#elif QT == 51
+#define BS 24
 #define BV 32
 #elif QT == 4
 #define BS 144
@@ -52,6 +61,33 @@ inline half16 deq16(global const uchar *blk, int k)
     float16 v;
     for (int i = 0; i < 16; ++i) v[i] = kv4[nib[i]];
     return convert_half16(v * d);
+#elif QT == 30 || QT == 31 || QT == 50 || QT == 51
+    // GGML q4_0 / q4_1 / q5_0 / q5_1: values 0..15 the low nibbles of qs, 16..31 the high ones; q5: bit k + i of qh is the
+    // fifth bit of value k + i
+#if QT == 30
+    const uchar16 qs = ld16(blk + 2);
+#elif QT == 31
+    const uchar16 qs = ld16(blk + 4);
+#elif QT == 50
+    const uchar16 qs = ld16(blk + 6);
+    const uint qh = (uint)((global const ushort *)(blk + 2))[0] | ((uint)((global const ushort *)(blk + 2))[1] << 16);
+#else
+    const uchar16 qs = ld16(blk + 8);
+    const uint qh = (uint)((global const ushort *)(blk + 4))[0] | ((uint)((global const ushort *)(blk + 4))[1] << 16);
+#endif
+    uchar16 q = k ? qs >> (uchar)4 : qs & (uchar)15;
+#if QT >= 50
+    const uint hb = qh >> k;
+    for (int i = 0; i < 16; ++i) q[i] |= (uchar)(((hb >> i) & 1u) << 4);
+#endif
+    const float16 v = convert_float16(q);
+#if QT == 30
+    return convert_half16((v - 8.0f) * d);
+#elif QT == 50
+    return convert_half16((v - 16.0f) * d);
+#else
+    return convert_half16(v * d + vload_half(1, (global const half *)blk));
+#endif
 #elif QT == 4 || QT == 5
     const int j = k >> 5, l0 = k & 16;
     global const uchar *sc = blk + 4;
