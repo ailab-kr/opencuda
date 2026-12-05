@@ -119,6 +119,8 @@ select 조회, 정렬 2의 4바이트 로드, 디코딩용 벡터 FlashAttention
 - 소형 모델 생성(Qwen3-0.6B 0.77배, Llama-3.2-1B 0.94배): 작은 행렬의 행렬-벡터 효율
 - 백그라운드 커널 사전 빌드와 함께 생기는 종료 시 멈춤(`OCU_PREBUILD_THREADS=0`으로 회피)
 - 상위 반영: llama.cpp CUDA 백엔드에 벤더 라이브러리 훅이 필요하다.
+- Qwen4-35B-A3B 후속(2026-12-05): [qwen4-arc-pro-b70.ko.md](qwen4-arc-pro-b70.ko.md). 모든 연산이 정확하지만 SYCL(`GGML_SYCL_F16=ON`
+  빌드)이 더 빠르다. 양자화 KV·디코드 FlashAttention, gated delta-net, 배치 디코드는 #30~#34.
 
 ## B70 플랫폼 메모(OpenGPU 밖)
 

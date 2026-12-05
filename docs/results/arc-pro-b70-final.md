@@ -130,6 +130,8 @@ submission keys (no effect on the upstream xe driver). Details and numbers: expe
 - Small-model generation (Qwen3-0.6B 0.77x, Llama-3.2-1B 0.94x): mat-vec efficiency on small matrices.
 - Exit-time hangs with background kernel prebuilding (`OCU_PREBUILD_THREADS=0` avoids them).
 - Upstreaming: the llama.cpp patch would need a CUDA-backend hook for vendor libraries.
+- Follow-up with Qwen4-35B-A3B (2026-12-05): [qwen4-arc-pro-b70.md](qwen4-arc-pro-b70.md). Correct on every operator, but SYCL
+  (built with `GGML_SYCL_F16=ON`) is ahead; quantized-KV and decode FlashAttention, gated delta-net and batched decode are #30-#34.
 
 ## B70 platform notes (outside OpenGPU)
 
